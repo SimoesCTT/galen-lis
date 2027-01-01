@@ -33,14 +33,34 @@ the laboratory validates it in its own environment.
 - [ ] Barcode labels scan correctly on the instrument
 - [ ] Downtime procedure documented (manual entry + validation, or revert)
 
-## 5. Reporting & billing
+## 5. Departments, collection centres & couriers
+- [ ] Department supervisors named; scientist/supervisor department
+      assignments checked (a scientist cannot validate another
+      department's results)
+- [ ] Blood-bank component issue procedure verified: crossmatch recorded
+      by a qualified professional, expired units blocked, traceability
+      report reviewed
+- [ ] Toxicology chain-of-custody procedure verified (identity, consent,
+      seal, witness, every transfer recorded)
+- [ ] Referred-test dispatch/expected-return/overdue procedure verified
+- [ ] Collection centres: hours, services, slot capacity and collector
+      rosters verified; centre staff logins see only their site
+- [ ] Appointment double-booking and capacity limits demonstrated;
+      fasting/preparation instructions approved per test
+- [ ] Courier procedure verified end to end: sealed bag manifest, barcode
+      scan at pickup and delivery, temperature band and excursion flag,
+      stability deadline alerts, proof of pickup/delivery, failed-pickup
+      and lost/damaged incident recording
+- [ ] Courier login sees only its own runs/specimens and no patient results
+
+## 6. Reporting & billing
 - [ ] Patient and doctor report formats approved by laboratory director
 - [ ] Email relay tested; no patient data leaves lab-controlled systems
       except to the intended recipient
 - [ ] Invoice tax treatment and billing codes verified with accountant /
       payer rules
 
-## 6. Ongoing
+## 7. Ongoing
 - [ ] Audit hash chain checked (`galen check`) on a schedule
 - [ ] QC rules reviewed; rejected QC blocks validation until resolved
 - [ ] Backups tested by restore

@@ -13,11 +13,14 @@
 //! interpret. See docs/MARKETS-REGULATIONS.md.
 
 mod analyzer;
+mod collections;
+mod departments;
 mod barcode;
 mod full;
 mod gui;
 mod json;
 mod model;
+mod pages;
 mod report;
 mod sha256;
 
@@ -26,7 +29,7 @@ use std::sync::{Arc, Mutex};
 
 fn usage() {
     println!(
-        "Galen 2.0.0 — free pathology LIS\n\n\
+        "Galen 3.0.0 — free pathology LIS\n\n\
          USAGE:\n  galen serve [--db galen.json] [--addr 127.0.0.1:8080] [--analyzer-addr 0.0.0.0:2575]\n  \
          galen demo [--db galen-demo.json]     seed synthetic demo data and print a walkthrough\n  \
          galen ingest <file> [--db galen.json] ingest ASTM/HL7/CSV analyzer message file\n  \
@@ -48,7 +51,7 @@ fn main() {
     let cmd = args.get(1).map(|s| s.as_str()).unwrap_or("serve");
     let db = arg_value(&args, "--db", "galen.json");
     match cmd {
-        "version" | "--version" | "-V" => println!("galen 2.0.0"),
+        "version" | "--version" | "-V" => println!("galen 3.0.0"),
         "help" | "--help" | "-h" => usage(),
         "serve" => {
             let addr = arg_value(&args, "--addr", "127.0.0.1:8080");

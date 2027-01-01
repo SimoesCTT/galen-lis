@@ -6,12 +6,52 @@ Named for Galen of Pergamon, the Greek physician. Galen is a full pathology
 laboratory information system (LIS) for small and independent labs that
 cannot pay enterprise middleware prices:
 
-- **Patients, doctors/referrers, orders and test panels** (FBC, EUC, LFT,
-  lipids, diabetes, general screen — recursive panels) with accession
-  numbers and **Code 128 barcode specimen labels**
-- **Specimens & chain of custody** — one specimen per type per order,
-  collected/received/in-lab/stored/rejected (reason required)/disposed,
-  aliquots with locations
+- **Every pathology department, full stack** — 17 first-class departments,
+  each with its own test catalogue (178 seed tests), panels (33), specimen
+  types/containers, reference/critical ranges or qualitative rules, QC,
+  analyzer/interface mapping, department worklist/queue, supervisor and
+  validation permissions, reporting format, turnaround target/reporting and
+  billing codes: **biochemistry** (general, endocrinology/hormones, tumour
+  markers, therapeutic drug monitoring, trace elements), **haematology**,
+  **coagulation/haemostasis**, **blood bank/transfusion** (ABO/Rh grouping,
+  antibody screen/identification, crossmatch, component issue and unit
+  traceability), **immunology & serology**, **allergy**, **microbiology**
+  (bacteriology, mycology, parasitology), **virology**, **molecular
+  diagnostics/genetics**, **histopathology**, **cytology**, **toxicology**
+  (drugs of abuse, alcohol, occupational/environmental, forensic/workplace
+  chain-of-custody), **urinalysis**, **andrology/fertility**,
+  **point-of-care testing**, **newborn/metabolic screening** records and
+  **referred/send-away tests** with dispatch/return tracking. Orders route
+  and split by department; reports group by department
+- **Collection centres & scheduling** — multiple sites with addresses,
+  opening hours/days, services per site, collector rosters; appointment
+  booking with time slots and capacity, double-booking prevention, walk-ins
+  and queue management, home/mobile visits with run sheets,
+  fasting/preparation instructions per test, check-in with identity
+  verification and consent, collection linked to orders/specimens/barcodes,
+  reminders, rescheduling, cancellation, no-show tracking, centre workload,
+  waiting-time and turnaround reporting, and per-centre permissions so
+  centre staff only see their site's patients/appointments/specimens
+- **Pathology couriers (dedicated module)** — courier/driver registry and
+  rosters, vehicles, routes and runs between collection centres, hospitals,
+  clinics and the central lab, scheduled pickup windows plus urgent/STAT
+  pickup requests, route order optimised by pickup window and specimen
+  stability deadline, **barcode scan at every handover** (centre → courier
+  → lab reception), sealed transport bags/boxes with a manifest per bag,
+  temperature recording and excursion flags (ambient/refrigerated/frozen/dry
+  ice), specimen stability countdown with late-risk alerts, proof of pickup
+  and delivery with names/times, failed-pickup/delay reasons, lost/damaged
+  specimen incidents, courier workload and on-time reporting, and a courier
+  view that only shows that courier's runs and specimens, never patient
+  results. Chain of custody is unbroken and auditable from collection to
+  lab receipt
+- **Patients, doctors/referrers, orders and test panels** (recursive
+  panels) with accession numbers and **Code 128 barcode specimen labels**,
+  one label per routed department specimen
+- **Specimens & chain of custody** — one specimen per department + type per
+  order, expected/collected/in-transit/received/in-lab/stored/rejected
+  (reason required)/disposed, aliquots with locations, condition and
+  temperature on arrival
 - **Histopathology, microbiology and cytology cases** — macroscopic,
   microscopic, culture, sensitivity, professional-authored reports
 - **Analyzer interfacing, bidirectional** — results arrive from the
@@ -40,13 +80,19 @@ cannot pay enterprise middleware prices:
 - **Amended results** — original kept and marked superseded, corrected
   value validated with a required reason
 - **Cumulative patient history**, dashboard alerts (critical calls, reagent
-  expiry/stock, orders open >24h), role permissions (admin / scientist /
-  reception enforced per action)
+  expiry/stock, orders open >24h), role permissions (admin / supervisor / scientist /
+  reception / collector / courier, department, centre and courier
+  assignments enforced per action)
 - **Backup & export** — full JSON backup download, CSV exports (patients,
-  orders, results, invoices, specimens, audit), payer claim export per
+  orders, results, invoices, specimens, audit, departments, blood
+  components, referrals, toxicology custody, collection centres,
+  appointments, transport manifests, courier runs, incidents), payer claim export per
   market (US 837P-style segments, AU/SG/EU claim CSV)
 - **Hash-chained audit log** — tamper-evident record of every action
-- Roles (admin / scientist / reception), one JSON data file, atomic saves
+- Roles (admin / supervisor / scientist / reception / collector / courier),
+  one JSON data file, atomic saves; older Galen databases migrate in place
+  (missing departments/tests/panels/instruments/centres are merged without
+  overwriting lab-edited values)
   with backup — back up by copying one file
 
 ## Regulatory position
@@ -89,15 +135,15 @@ galen check --db galen.json                 # verify audit chain + counts
 
 ## Before clinical use
 
-The seed catalogue (20 common biochemistry/haematology tests with LOINC
-codes) ships with starting-point adult reference intervals, example prices
-and example US CPT codes. **Every laboratory must replace these with its own
+The seed catalogue (178 tests across all 17 departments, with LOINC codes
+where applicable) ships with starting-point adult reference intervals,
+example prices and example US CPT codes. **Every laboratory must replace these with its own
 validated reference intervals, prices and billing codes**, add its
 instruments' analyzer dialect codes, run the simulator, then validate with
 its own QC material and parallel testing before reporting patient results.
 No driver can be claimed validated against a physical analyzer until it has
 been tested on that analyzer — Galen's parser, mapping and hold rules are
-tested (31 tests), and the simulator proves the chain, but commissioning on
+tested (43 tests), and the simulator proves the chain, but commissioning on
 the real instrument is the lab's validation step.
 
 ## Markets

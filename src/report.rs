@@ -59,33 +59,53 @@ pub fn label_html(st: &State, order_id: i64) -> Result<String, String> {
         address: String::new(),
         national_id: String::new(),
     });
-    let mut specimens: Vec<String> = vec![];
-    for code in &order.test_codes {
-        if let Some(t) = st.test(code) {
-            if !specimens.contains(&t.specimen) {
-                specimens.push(t.specimen.clone());
-            }
-        }
-    }
-    if specimens.is_empty() {
-        specimens.push("Specimen".into());
-    }
+    // One label per routed specimen (department + specimen type), each
+    // with its own barcode so courier handover scans identify the tube.
+    let routed: Vec<_> = st
+        .full
+        .specimens
+        .iter()
+        .filter(|sp| sp.order_id == order_id && sp.parent_id == 0)
+        .collect();
     let mut labels = String::new();
-    for spec in &specimens {
+    if routed.is_empty() {
+        labels.push_str(&format!(
+            "<div class=\"label\"><div class=\"lname\">{}</div>{}<div class=\"lmeta\">Tests: {}</div></div>",
+            esc(&patient.name),
+            code128b_svg(&order.accession, 2, 46),
+            esc(&order.test_codes.join(" "))
+        ));
+    }
+    for sp in &routed {
+        let dept_tests: Vec<&str> = order
+            .test_codes
+            .iter()
+            .filter(|c| {
+                st.test(c)
+                    .map(|t| t.department == sp.department && t.specimen == sp.specimen_type)
+                    .unwrap_or(false)
+            })
+            .map(|c| c.as_str())
+            .collect();
+        let barcode = if sp.barcode.is_empty() { &order.accession } else { &sp.barcode };
         labels.push_str(&format!(
             "<div class=\"label\"><div class=\"lname\">{}</div>\
              <div class=\"lmeta\">{} &nbsp; DOB {} &nbsp; {}</div>\
-             <div class=\"lmeta\">{} &nbsp; {} &nbsp; {}</div>{}\
+             <div class=\"lmeta\">{} &nbsp; {} &nbsp; {}</div>\
+             <div class=\"lmeta\"><strong>{}</strong> &nbsp; {} &nbsp; {}</div>{}\
              <div class=\"lmeta\">Tests: {}</div></div>",
             esc(&patient.name),
             esc(&patient.mrn),
             esc(&patient.dob),
             esc(&patient.sex),
             esc(&order.accession),
-            esc(spec),
+            esc(barcode),
             esc(&order.priority),
-            code128b_svg(&order.accession, 2, 46),
-            esc(&order.test_codes.join(" "))
+            esc(&st.department_name(&sp.department)),
+            esc(&sp.specimen_type),
+            esc(&sp.container),
+            code128b_svg(barcode, 2, 46),
+            esc(&dept_tests.join(" "))
         ));
     }
     Ok(format!(
@@ -107,11 +127,29 @@ pub fn report_html(st: &State, order_id: i64, audience: &str) -> Result<String, 
     let doctor = st.doctor(order.doctor_id).cloned();
     let mut rows = String::new();
     let mut validators: Vec<String> = vec![];
-    for code in &order.test_codes {
+    // Results grouped by department, in department order.
+    let mut grouped_codes = order.test_codes.clone();
+    grouped_codes.sort_by_key(|c| {
+        let dept = st.test(c).map(|t| t.department.clone()).unwrap_or_default();
+        st.full
+            .departments
+            .iter()
+            .position(|d| d.code == dept)
+            .unwrap_or(usize::MAX)
+    });
+    let mut current_dept = String::new();
+    for code in &grouped_codes {
         let t = match st.test(code) {
             Some(t) => t.clone(),
             None => continue,
         };
+        if t.department != current_dept {
+            current_dept = t.department.clone();
+            rows.push_str(&format!(
+                "<tr><td colspan=\"5\"><strong>{}</strong></td></tr>",
+                esc(&st.department_name(&current_dept))
+            ));
+        }
         let result = st.results.iter().rev().find(|r| {
             r.order_id == order_id
                 && r.test_code == t.code
@@ -185,13 +223,29 @@ pub fn report_html(st: &State, order_id: i64, audience: &str) -> Result<String, 
         } else {
             esc(&validators.join(", "))
         },
-        if missing.is_empty() {
-            String::new()
-        } else {
-            format!(
-                "<strong>Interim report:</strong> {} test(s) still pending validation.<br>",
-                missing.len()
-            )
+        {
+            let mut extra = String::new();
+            if !missing.is_empty() {
+                extra.push_str(&format!(
+                    "<strong>Interim report:</strong> {} test(s) still pending validation.<br>",
+                    missing.len()
+                ));
+            }
+            for r in st.full.referrals.iter().filter(|r| r.order_id == order_id) {
+                extra.push_str(&format!(
+                    "Referred test {} performed by {} (status: {}).<br>",
+                    esc(&r.test_code),
+                    esc(if r.referral_lab.is_empty() { "referral laboratory" } else { &r.referral_lab }),
+                    esc(&r.status)
+                ));
+            }
+            if order.centre_id > 0 {
+                extra.push_str(&format!(
+                    "Collected at {}.<br>",
+                    esc(&st.centre_name(order.centre_id))
+                ));
+            }
+            extra
         },
         st.config.market.accreditation(),
     ))
@@ -600,17 +654,140 @@ pub fn export_csv(st: &State, kind: &str) -> Result<String, String> {
             }
         }
         "specimens" => {
-            out.push_str("accession,specimen_type,container,status,location,collected_by,received_by,rejection_reason\n");
+            out.push_str("accession,barcode,department,centre,specimen_type,container,status,location,collected_by,received_by,condition,temperature,rejection_reason,custody\n");
             for s in &st.full.specimens {
                 out.push_str(&csv_row(&[
                     s.accession.clone(),
+                    s.barcode.clone(),
+                    s.department.clone(),
+                    st.centre_name(s.centre_id),
                     s.specimen_type.clone(),
                     s.container.clone(),
                     s.status.clone(),
                     s.location.clone(),
                     s.collected_by.clone(),
                     s.received_by.clone(),
+                    s.condition_on_arrival.clone(),
+                    s.temperature_on_arrival.clone(),
                     s.rejection_reason.clone(),
+                    s.custody.join(" | "),
+                ]));
+            }
+        }
+        "departments" => {
+            out.push_str("code,department,supervisor,tests,panels,pending,held,overdue,avg_turnaround_hours,target_hours,instruments,qc_rejects\n");
+            for d in &st.full.departments {
+                let s = st.department_stats(&d.code);
+                out.push_str(&csv_row(&[
+                    d.code.clone(), d.name.clone(), d.supervisor.clone(),
+                    s.tests.to_string(), s.panels.to_string(), s.pending.to_string(),
+                    s.held.to_string(), s.overdue.to_string(),
+                    s.avg_turnaround_hours.map(|v| format!("{v:.2}")).unwrap_or_default(),
+                    d.turnaround_hours.to_string(), s.instruments.to_string(),
+                    s.qc_rejects.to_string(),
+                ]));
+            }
+        }
+        "components" => {
+            out.push_str("unit,component,blood_group,expiry,status,patient,order_id,crossmatch,issued_by,issued_at,issued_to\n");
+            for c in &st.full.components {
+                out.push_str(&csv_row(&[
+                    c.unit_number.clone(), c.component_type.clone(), c.blood_group.clone(),
+                    c.expiry.clone(), c.status.clone(),
+                    st.patient(c.patient_id).map(|p| p.name.clone()).unwrap_or_default(),
+                    c.order_id.to_string(), c.crossmatch_result.clone(), c.issued_by.clone(),
+                    if c.issued_at > 0 { fmt_datetime(c.issued_at) } else { String::new() },
+                    c.issued_to.clone(),
+                ]));
+            }
+        }
+        "referrals" => {
+            out.push_str("accession,test,referral_lab,external_accession,status,sent,expected,received\n");
+            for r in &st.full.referrals {
+                out.push_str(&csv_row(&[
+                    r.accession.clone(), r.test_code.clone(), r.referral_lab.clone(),
+                    r.external_accession.clone(), r.status.clone(),
+                    if r.sent_at > 0 { fmt_datetime(r.sent_at) } else { String::new() },
+                    if r.expected_at > 0 { fmt_datetime(r.expected_at) } else { String::new() },
+                    if r.received_at > 0 { fmt_datetime(r.received_at) } else { String::new() },
+                ]));
+            }
+        }
+        "custody" => {
+            out.push_str("accession,purpose,seal,identity_checked,consent,collected_by,witness,status,events\n");
+            for c in &st.full.custody {
+                out.push_str(&csv_row(&[
+                    c.accession.clone(), c.purpose.clone(), c.seal_number.clone(),
+                    c.identity_checked.to_string(), c.consent_recorded.to_string(),
+                    c.collected_by.clone(), c.witness.clone(), c.status.clone(),
+                    c.events.join(" | "),
+                ]));
+            }
+        }
+        "centres" => {
+            out.push_str("code,name,kind,address,phone,email,open,close,days,slot_minutes,slot_capacity,services,staff,pickup_times,booked,collected,no_shows,walk_ins,home_visits,avg_wait_minutes,avg_turnaround_hours\n");
+            for c in &st.full.centres {
+                let s = st.centre_stats(c.id);
+                out.push_str(&csv_row(&[
+                    c.code.clone(), c.name.clone(), c.kind.clone(), c.address.clone(),
+                    c.phone.clone(), c.email.clone(), c.open_time.clone(), c.close_time.clone(),
+                    c.open_days.clone(), c.slot_minutes.to_string(), c.slot_capacity.to_string(),
+                    c.services.join(" "), c.staff.join(" "), c.pickup_times.join(" "),
+                    s.booked.to_string(), s.collected.to_string(), s.no_shows.to_string(),
+                    s.walk_ins.to_string(), s.home_visits.to_string(),
+                    s.avg_wait_minutes.map(|v| format!("{v:.1}")).unwrap_or_default(),
+                    s.avg_turnaround_hours.map(|v| format!("{v:.2}")).unwrap_or_default(),
+                ]));
+            }
+        }
+        "appointments" => {
+            out.push_str("date,time,centre,patient,kind,status,tests,collector,priority,reminder,order_id\n");
+            for a in &st.full.appointments {
+                out.push_str(&csv_row(&[
+                    a.date.clone(), a.time.clone(), st.centre_name(a.centre_id),
+                    st.patient(a.patient_id).map(|p| p.name.clone()).unwrap_or_default(),
+                    a.kind.clone(), a.status.clone(), a.test_codes.join(" "),
+                    a.collector.clone(), a.priority.clone(), a.reminder_status.clone(),
+                    a.order_id.to_string(),
+                ]));
+            }
+        }
+        "manifests" => {
+            out.push_str("bag,seal,run,temp_requirement,temp_recorded,excursion,status,specimens,expected,picked_up_by,picked_up_at,delivered_at,received_by,condition\n");
+            for b in &st.full.bags {
+                out.push_str(&csv_row(&[
+                    b.barcode.clone(), b.seal_number.clone(), b.run_id.to_string(),
+                    b.temp_requirement.clone(),
+                    b.temp_recorded.map(|t| t.to_string()).unwrap_or_default(),
+                    b.excursion.to_string(), b.status.clone(),
+                    b.specimen_accessions.join(" "), b.expected_accessions.join(" "),
+                    b.picked_up_by.clone(),
+                    if b.picked_up_at > 0 { fmt_datetime(b.picked_up_at) } else { String::new() },
+                    if b.delivered_at > 0 { fmt_datetime(b.delivered_at) } else { String::new() },
+                    b.received_by.clone(), b.condition_on_arrival.clone(),
+                ]));
+            }
+        }
+        "runs" => {
+            out.push_str("run,date,route,courier,status,stops,picked_or_delivered,failed,on_time_pct,incidents\n");
+            for r in &st.full.runs {
+                let s = st.courier_stats(r.courier_id);
+                out.push_str(&csv_row(&[
+                    r.id.to_string(), r.date.clone(), r.route_name.clone(),
+                    st.courier_name(r.courier_id), r.status.clone(),
+                    r.stops.len().to_string(), s.picked_up.to_string(), s.failed.to_string(),
+                    s.on_time_pct.map(|v| format!("{v:.0}")).unwrap_or_default(),
+                    s.incidents.to_string(),
+                ]));
+            }
+        }
+        "incidents" => {
+            out.push_str("time,kind,accession,run,bag,reason,reported_by,resolved\n");
+            for i in &st.full.incidents {
+                out.push_str(&csv_row(&[
+                    fmt_datetime(i.created), i.kind.clone(), i.accession.clone(),
+                    i.run_id.to_string(), i.bag_id.to_string(), i.reason.clone(),
+                    i.reported_by.clone(), i.resolved.to_string(),
                 ]));
             }
         }

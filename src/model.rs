@@ -192,6 +192,13 @@ pub struct TestDef {
     pub analyzer_codes: Vec<String>,
     /// (from_unit, multiply factor to reach `unit`)
     pub unit_conversions: Vec<(String, f64)>,
+    pub department: String,
+    pub subsection: String,
+    pub result_type: String,
+    pub turnaround_hours: i64,
+    pub prep_instructions: String,
+    pub stability_hours: i64,
+    pub send_away_lab: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -248,6 +255,8 @@ pub struct Order {
     pub clinical_notes: String,
     pub created: i64,
     pub collected: i64,
+    pub centre_id: i64,
+    pub appointment_id: i64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -354,8 +363,11 @@ pub struct QcResult {
 #[derive(Clone, Debug)]
 pub struct User {
     pub name: String,
-    pub role: String, // admin / scientist / reception
+    pub role: String, // admin / supervisor / scientist / reception / collector / courier
     pub password_hash: String,
+    pub departments: Vec<String>,
+    pub centre_id: i64,
+    pub courier_id: i64,
 }
 
 #[derive(Clone, Debug)]
@@ -455,6 +467,9 @@ impl State {
                 name: "admin".into(),
                 role: "admin".into(),
                 password_hash: hash_password("admin", "galen"),
+                departments: vec!["ALL".into()],
+                centre_id: 0,
+                courier_id: 0,
             }],
             audit: vec![],
             outbox: vec![],
@@ -589,6 +604,10 @@ impl State {
         id
     }
 
+    pub fn expand_codes(&self, codes: &[String]) -> Vec<String> {
+        self.full.expand_panels(codes)
+    }
+
     pub fn add_order(
         &mut self,
         actor: &str,
@@ -597,6 +616,21 @@ impl State {
         test_codes: Vec<String>,
         priority: &str,
         notes: &str,
+    ) -> Result<i64, String> {
+        self.add_order_at_centre(actor, patient_id, doctor_id, test_codes, priority, notes, 0, 0)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_order_at_centre(
+        &mut self,
+        actor: &str,
+        patient_id: i64,
+        doctor_id: i64,
+        test_codes: Vec<String>,
+        priority: &str,
+        notes: &str,
+        centre_id: i64,
+        appointment_id: i64,
     ) -> Result<i64, String> {
         if self.patient(patient_id).is_none() {
             return Err("unknown patient".into());
@@ -623,39 +657,66 @@ impl State {
             clinical_notes: notes.into(),
             created: now_unix(),
             collected: now_unix(),
+            centre_id,
+            appointment_id,
         });
-        // Chain of custody: one specimen per specimen type in the order.
-        let mut specimen_types: Vec<String> = vec![];
-        for code in &self.orders.last().unwrap().test_codes.clone() {
+        // Chain of custody: one specimen per department + specimen type,
+        // so each department receives its own routed specimen/work item.
+        let order_codes = self.orders.last().unwrap().test_codes.clone();
+        let mut specimen_defs: Vec<(String, String)> = vec![];
+        for code in &order_codes {
             if let Some(t) = self.test(code) {
-                if !specimen_types.contains(&t.specimen) {
-                    specimen_types.push(t.specimen.clone());
+                let key = (t.department.clone(), t.specimen.clone());
+                if !specimen_defs.contains(&key) {
+                    specimen_defs.push(key);
                 }
             }
         }
-        for specimen_type in specimen_types {
+        for (department, specimen_type) in specimen_defs {
             let sid = self.id();
-            let container = match specimen_type.as_str() {
-                "EDTA whole blood" => "EDTA tube",
-                "Serum" => "Serum separator tube",
-                "Urine" => "Sterile urine container",
-                _ => "Specimen container",
-            };
             self.full.specimens.push(crate::full::Specimen {
                 id: sid,
                 order_id: id,
                 accession: accession.clone(),
-                specimen_type,
-                container: container.into(),
-                status: "Collected".into(),
+                barcode: format!("{}-{}", accession, sid % 1000),
+                specimen_type: specimen_type.clone(),
+                container: container_for(&specimen_type).into(),
+                department,
+                centre_id,
+                status: if appointment_id > 0 { "Expected".into() } else { "Collected".into() },
                 location: String::new(),
                 collected_by: actor.into(),
                 collected_at: now_unix(),
                 received_by: String::new(),
                 received_at: 0,
                 rejection_reason: String::new(),
+                condition_on_arrival: String::new(),
+                temperature_on_arrival: String::new(),
                 parent_id: 0,
+                custody: vec![format!("{} order created by {}", fmt_datetime(now_unix()), actor)],
+                created: now_unix(),
             });
+        }
+        // Referred/send-away tests auto-create dispatch tracking records.
+        for code in &order_codes {
+            if let Some(t) = self.test(code).cloned() {
+                if t.department == "REFERRED" || !t.send_away_lab.is_empty() {
+                    let rid = self.id();
+                    self.full.referrals.push(crate::departments::Referral {
+                        id: rid,
+                        order_id: id,
+                        accession: accession.clone(),
+                        test_code: code.clone(),
+                        referral_lab: t.send_away_lab.clone(),
+                        external_accession: String::new(),
+                        status: "Awaiting dispatch".into(),
+                        sent_at: 0,
+                        expected_at: 0,
+                        received_at: 0,
+                        notes: String::new(),
+                    });
+                }
+            }
         }
         self.audit(actor, "order.add", &accession);
         Ok(id)
@@ -765,6 +826,25 @@ impl State {
             }
         }
 
+        // Qualitative positive/detected/reactive results are held for
+        // professional review as a workflow rule. Galen does not interpret
+        // them; a named professional reviews and validates.
+        if test.result_type == "qualitative" {
+            let v = raw_value.trim().to_lowercase();
+            if (["positive", "detected", "reactive", "present"]
+                .iter()
+                .any(|k| v.starts_with(k))
+                || v.contains("reactive")
+                || v.contains("detected"))
+                && !v.contains("not detected")
+                && !v.contains("non-reactive")
+                && !v.contains("nonreactive")
+            {
+                holds.push(
+                    "qualitative positive/detected/reactive: professional review required".into(),
+                );
+            }
+        }
         if !order.test_codes.iter().any(|c| c == &test.code) {
             holds.push("result received for a test that was not ordered".into());
         }
@@ -839,8 +919,20 @@ impl State {
     /// Validate one result. Only scientist/admin roles. This is the human
     /// gate that keeps Galen non-diagnostic workflow software.
     pub fn validate_result(&mut self, actor: &str, role: &str, result_id: i64) -> Result<(), String> {
-        if role != "scientist" && role != "admin" {
-            return Err("only a scientist or admin can validate results".into());
+        if role != "scientist" && role != "supervisor" && role != "admin" {
+            return Err("only a scientist, department supervisor or admin can validate results".into());
+        }
+        let dept = self
+            .results
+            .iter()
+            .find(|r| r.id == result_id)
+            .and_then(|r| self.test(&r.test_code))
+            .map(|t| t.department.clone())
+            .unwrap_or_default();
+        if !dept.is_empty() && !self.can_validate_department(actor, role, &dept) {
+            return Err(format!(
+                "you are not assigned to the {dept} department and cannot validate its results"
+            ));
         }
         let r = self
             .results
@@ -1083,7 +1175,7 @@ impl State {
     pub fn to_json(&self) -> Json {
         let c = &self.config;
         Json::obj(vec![
-            ("galen_version", Json::s("2.0.0")),
+            ("galen_version", Json::s("3.0.0")),
             ("full", self.full.to_json()),
             (
                 "config",
@@ -1170,6 +1262,8 @@ impl State {
                                 ("clinical_notes", Json::s(&o.clinical_notes)),
                                 ("created", Json::Num(o.created as f64)),
                                 ("collected", Json::Num(o.collected as f64)),
+                                ("centre_id", Json::Num(o.centre_id as f64)),
+                                ("appointment_id", Json::Num(o.appointment_id as f64)),
                             ])
                         })
                         .collect(),
@@ -1296,6 +1390,9 @@ impl State {
                                 ("name", Json::s(&u.name)),
                                 ("role", Json::s(&u.role)),
                                 ("password_hash", Json::s(&u.password_hash)),
+                                ("departments", Json::Arr(u.departments.iter().map(|d| Json::s(d)).collect())),
+                                ("centre_id", Json::Num(u.centre_id as f64)),
+                                ("courier_id", Json::Num(u.courier_id as f64)),
                             ])
                         })
                         .collect(),
@@ -1371,7 +1468,7 @@ impl State {
                 .map(|x| x.as_arr().iter().map(|i| i.as_str().to_string()).collect())
                 .unwrap_or_default()
         };
-        Ok(State {
+        let mut st = State {
             config,
             next_id: gi(v, "next_id").max(1),
             accession_seq: gi(v, "accession_seq"),
@@ -1431,6 +1528,8 @@ impl State {
                             clinical_notes: g(o, "clinical_notes"),
                             created: gi(o, "created"),
                             collected: gi(o, "collected"),
+                            centre_id: gi(o, "centre_id"),
+                            appointment_id: gi(o, "appointment_id"),
                         })
                         .collect()
                 })
@@ -1536,6 +1635,9 @@ impl State {
                             name: g(u, "name"),
                             role: g(u, "role"),
                             password_hash: g(u, "password_hash"),
+                            departments: garr(u, "departments"),
+                            centre_id: gi(u, "centre_id"),
+                            courier_id: gi(u, "courier_id"),
                         })
                         .collect()
                 })
@@ -1577,7 +1679,45 @@ impl State {
             full: crate::full::FullData::from_json(
                 v.get("full").cloned().as_ref().unwrap_or(&Json::Null),
             ),
-        })
+        };
+        // Migration: merge missing seed departments/tests/panels/instruments/
+        // centres into older databases without overwriting lab-edited values.
+        for dept in crate::departments::seed_departments() {
+            if !st.full.departments.iter().any(|d| d.code == dept.code) {
+                st.full.departments.push(dept);
+            }
+        }
+        for test in seed_catalogue() {
+            if !st.tests.iter().any(|t| t.code == test.code) {
+                st.tests.push(test);
+            }
+        }
+        for panel in crate::departments::department_panels() {
+            if !st.full.panels.iter().any(|p| p.code == panel.code) {
+                st.full.panels.push(panel);
+            }
+        }
+        for inst in crate::departments::department_instruments() {
+            if !st.full.instruments.iter().any(|i| i.department == inst.department) {
+                let mut inst = inst;
+                inst.id = st.id();
+                st.full.instruments.push(inst);
+            }
+        }
+        if st.full.centres.is_empty() {
+            st.full.centres = crate::collections::seed_centres();
+        }
+        if st.users.is_empty() {
+            st.users.push(User {
+                name: "admin".into(),
+                role: "admin".into(),
+                password_hash: hash_password("admin", "galen"),
+                departments: vec!["ALL".into()],
+                centre_id: 0,
+                courier_id: 0,
+            });
+        }
+        Ok(st)
     }
 
     pub fn save(&self, path: &str) -> Result<(), String> {
@@ -1637,6 +1777,13 @@ fn test_to_json(t: &TestDef) -> Json {
                     .collect(),
             ),
         ),
+        ("department", Json::s(&t.department)),
+        ("subsection", Json::s(&t.subsection)),
+        ("result_type", Json::s(&t.result_type)),
+        ("turnaround_hours", Json::Num(t.turnaround_hours as f64)),
+        ("prep_instructions", Json::s(&t.prep_instructions)),
+        ("stability_hours", Json::Num(t.stability_hours as f64)),
+        ("send_away_lab", Json::s(&t.send_away_lab)),
     ])
 }
 
@@ -1682,6 +1829,25 @@ fn test_from_json(v: &Json) -> TestDef {
                     .collect()
             })
             .unwrap_or_default(),
+        department: {
+            let d = g("department");
+            if d.is_empty() { "BIOCHEM".into() } else { d }
+        },
+        subsection: g("subsection"),
+        result_type: {
+            let r = g("result_type");
+            if r.is_empty() { "numeric".into() } else { r }
+        },
+        turnaround_hours: {
+            let t = v.get("turnaround_hours").map(|x| x.as_i64()).unwrap_or(0);
+            if t == 0 { 24 } else { t }
+        },
+        prep_instructions: g("prep_instructions"),
+        stability_hours: {
+            let s = v.get("stability_hours").map(|x| x.as_i64()).unwrap_or(0);
+            if s == 0 { 72 } else { s }
+        },
+        send_away_lab: g("send_away_lab"),
     }
 }
 
@@ -1705,72 +1871,41 @@ pub fn fmt_value(v: f64, decimals: u32) -> String {
     format!("{:.*}", decimals as usize, v)
 }
 
-/// Seed catalogue. Reference intervals are common adult starting points —
-/// every laboratory MUST replace them with its own validated intervals,
-/// prices and billing codes before clinical use. US CPT codes shown are
-/// examples to verify against the current fee schedule; AU MBS items are
-/// left for the lab to enter because item choice depends on the request.
-pub fn seed_catalogue() -> Vec<TestDef> {
-    #[allow(clippy::too_many_arguments)]
-    fn t(
-        code: &str,
-        name: &str,
-        loinc: &str,
-        unit: &str,
-        lo: f64,
-        hi: f64,
-        clo: f64,
-        chi: f64,
-        dec: u32,
-        specimen: &str,
-        price: i64,
-        cpt: &str,
-        analyzer: &[&str],
-        conv: &[(&str, f64)],
-    ) -> TestDef {
-        let mut billing = BTreeMap::new();
-        if !cpt.is_empty() {
-            billing.insert("US".to_string(), cpt.to_string());
-        }
-        TestDef {
-            code: code.into(),
-            name: name.into(),
-            loinc: loinc.into(),
-            unit: unit.into(),
-            ref_low: lo,
-            ref_high: hi,
-            crit_low: clo,
-            crit_high: chi,
-            decimals: dec,
-            specimen: specimen.into(),
-            price_cents: price,
-            billing_codes: billing,
-            analyzer_codes: analyzer.iter().map(|s| s.to_string()).collect(),
-            unit_conversions: conv.iter().map(|(u, f)| (u.to_string(), *f)).collect(),
-        }
+pub fn container_for(specimen: &str) -> &'static str {
+    match specimen {
+        "EDTA whole blood" => "EDTA tube (purple)",
+        "Serum" => "Serum separator tube (gold/red)",
+        "Plasma" | "EDTA plasma" => "EDTA plasma tube",
+        "Citrated plasma" => "Citrate tube (blue)",
+        "Urine" => "Sterile urine container",
+        "Swab" => "Transport swab",
+        "Blood culture" => "Blood culture bottles",
+        "Faeces" => "Faeces pot",
+        "Sputum" => "Sputum pot",
+        "Formalin-fixed tissue" | "Tissue" => "Formalin pot",
+        "Cervical sample" => "Liquid-based cytology vial",
+        "Fluid" => "Sterile fluid pot",
+        "FNA sample" => "Cytology vial/slides",
+        "Semen" => "Sterile semen pot",
+        "Hair" => "Hair custody envelope",
+        "Oral fluid" => "Oral fluid collector",
+        "Dried blood spot" => "Newborn screening card",
+        "Capillary blood" => "Capillary/POCT device",
+        "Whole blood" => "Heparin syringe/tube",
+        "Saliva" => "Saliva collector",
+        "CSF" => "CSF tubes",
+        _ => "Specimen container",
     }
-    vec![
-        t("GLU", "Glucose (fasting)", "1558-6", "mmol/L", 3.9, 5.5, 2.2, 25.0, 1, "Serum", 1200, "82947", &["GLUC", "GLU-HK", "GLUCOSE"], &[("mg/dL", 0.0555)]),
-        t("CREA", "Creatinine", "14682-9", "umol/L", 45.0, 90.0, 20.0, 1000.0, 0, "Serum", 1200, "82565", &["CRE", "CREAT", "CREA-J"], &[("mg/dL", 88.4)]),
-        t("UREA", "Urea", "22664-7", "mmol/L", 2.5, 7.8, 0.5, 50.0, 1, "Serum", 1200, "84520", &["URE", "BUN"], &[("mg/dL", 0.357)]),
-        t("NA", "Sodium", "2951-2", "mmol/L", 135.0, 145.0, 115.0, 165.0, 0, "Serum", 1000, "84295", &["NA+", "SODIUM"], &[]),
-        t("K", "Potassium", "2823-3", "mmol/L", 3.5, 5.1, 2.5, 6.5, 1, "Serum", 1000, "84132", &["K+", "POTASSIUM"], &[]),
-        t("ALT", "Alanine aminotransferase", "1742-6", "U/L", 0.0, 41.0, 0.0, 2000.0, 0, "Serum", 1400, "84460", &["GPT", "ALT-S"], &[]),
-        t("AST", "Aspartate aminotransferase", "1920-8", "U/L", 0.0, 40.0, 0.0, 2000.0, 0, "Serum", 1400, "84450", &["GOT", "AST-S"], &[]),
-        t("ALP", "Alkaline phosphatase", "6768-6", "U/L", 40.0, 130.0, 0.0, 2000.0, 0, "Serum", 1400, "84075", &["ALKP"], &[]),
-        t("BILI", "Bilirubin, total", "1975-2", "umol/L", 0.0, 21.0, 0.0, 500.0, 0, "Serum", 1400, "82247", &["TBIL", "BIL-T"], &[("mg/dL", 17.1)]),
-        t("CHOL", "Cholesterol, total", "2093-3", "mmol/L", 0.0, 5.2, 0.0, 15.0, 1, "Serum", 1500, "82465", &["CHOL2", "TC"], &[("mg/dL", 0.02586)]),
-        t("TRIG", "Triglycerides", "2571-8", "mmol/L", 0.0, 1.7, 0.0, 20.0, 1, "Serum", 1500, "84478", &["TG", "TRIGL"], &[("mg/dL", 0.01129)]),
-        t("HBA1C", "HbA1c", "4548-4", "%", 4.0, 5.6, 2.0, 18.0, 1, "EDTA whole blood", 2500, "83036", &["A1C", "HBA1"], &[]),
-        t("TSH", "Thyroid stimulating hormone", "3016-3", "mIU/L", 0.27, 4.2, 0.01, 100.0, 2, "Serum", 3500, "84443", &["TSH-S"], &[]),
-        t("CRP", "C-reactive protein", "1988-5", "mg/L", 0.0, 5.0, 0.0, 500.0, 0, "Serum", 2000, "86140", &["CRPLX", "CRP-S"], &[("mg/dL", 10.0)]),
-        t("HB", "Haemoglobin", "718-7", "g/L", 130.0, 170.0, 60.0, 220.0, 0, "EDTA whole blood", 1500, "85018", &["HGB", "HGB-A"], &[("g/dL", 10.0)]),
-        t("WCC", "White cell count", "6690-2", "x10^9/L", 4.0, 11.0, 1.0, 100.0, 1, "EDTA whole blood", 1500, "85048", &["WBC"], &[("x10^3/uL", 1.0)]),
-        t("PLT", "Platelet count", "777-3", "x10^9/L", 150.0, 400.0, 30.0, 1500.0, 0, "EDTA whole blood", 1500, "85049", &["PLT-A"], &[("x10^3/uL", 1.0)]),
-        t("FERR", "Ferritin", "2276-4", "ug/L", 30.0, 400.0, 0.0, 10000.0, 0, "Serum", 3000, "82728", &["FER", "FERR-S"], &[("ng/mL", 1.0)]),
-        t("VITD", "Vitamin D 25-OH", "1989-3", "nmol/L", 50.0, 250.0, 0.0, 500.0, 0, "Serum", 4500, "82306", &["VITD-T", "25OHD"], &[("ng/mL", 2.496)]),
-        t("PSA", "Prostate specific antigen", "2857-1", "ug/L", 0.0, 4.0, 0.0, 1000.0, 2, "Serum", 4000, "84153", &["PSA-T"], &[("ng/mL", 1.0)]),
-    ]
+}
+
+/// Seed catalogue for every pathology department. Reference intervals,
+/// prices and billing codes are common adult starting points — every
+/// laboratory MUST replace them with its own validated intervals, prices
+/// and codes before clinical use. US CPT codes are examples to verify
+/// against the current fee schedule; AU MBS / SG lab-fee / EU tariff items
+/// are left for the lab to enter because item choice depends on the request.
+pub fn seed_catalogue() -> Vec<TestDef> {
+    crate::departments::department_catalogue()
 }
 
 #[cfg(test)]
@@ -1875,6 +2010,6 @@ mod tests {
         assert_eq!(back.patients.len(), 1);
         assert_eq!(back.results.len(), 1);
         assert!(back.verify_audit().is_ok());
-        assert_eq!(back.tests.len(), 20);
+        assert!(back.tests.len() > 150);
     }
 }

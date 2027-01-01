@@ -362,16 +362,25 @@ pub fn simulate_astm(st: &State, order_id: i64) -> Result<String, String> {
     push(&mut msg, &format!("O|1|{}||^^^ALL|R", order.accession));
     for (i, code) in order.test_codes.iter().enumerate() {
         if let Some(t) = st.test(code) {
-            let mid = (t.ref_low + t.ref_high) / 2.0;
-            let wobble = 1.0 + ((order.id + i as i64) % 5 - 2) as f64 * 0.02;
-            let value = mid * wobble;
+            // Qualitative/text/culture tests simulate as text, never as an
+            // invented numeric mid-range value.
+            let value = if t.result_type == "numeric" && t.ref_high > t.ref_low {
+                let mid = (t.ref_low + t.ref_high) / 2.0;
+                let wobble = 1.0 + ((order.id + i as i64) % 5 - 2) as f64 * 0.02;
+                format!("{:.*}", t.decimals as usize, mid * wobble)
+            } else if t.result_type == "qualitative" {
+                "Negative".to_string()
+            } else if t.result_type == "culture" {
+                "No growth to date (simulated)".to_string()
+            } else {
+                "Simulated text result".to_string()
+            };
             push(
                 &mut msg,
                 &format!(
-                    "R|{}|^^^{}|{:.*}|{}|{}-{}|N||F",
+                    "R|{}|^^^{}|{}|{}|{}-{}|N||F",
                     i + 1,
                     t.analyzer_codes.first().cloned().unwrap_or_else(|| t.code.clone()),
-                    t.decimals as usize,
                     value,
                     t.unit,
                     t.ref_low,
@@ -515,6 +524,16 @@ pub fn astm_query_accession(raw: &str) -> Option<String> {
 /// analyzer interfacing — the instrument asks, Galen tells it what to run,
 /// so nobody re-keys orders at the analyzer.
 pub fn build_astm_worklist(st: &State, only_accession: Option<&str>) -> String {
+    build_astm_worklist_filtered(st, only_accession, None)
+}
+
+/// Department-filtered worklist: an analyzer/bench only receives its own
+/// department's routed pending tests.
+pub fn build_astm_worklist_filtered(
+    st: &State,
+    only_accession: Option<&str>,
+    only_department: Option<&str>,
+) -> String {
     let mut msg = String::from("\u{0005}");
     let mut frame = 1u8;
     let mut push = |msg: &mut String, rec: &str| {
@@ -523,7 +542,17 @@ pub fn build_astm_worklist(st: &State, only_accession: Option<&str>) -> String {
     };
     push(&mut msg, "H|\\^&|||GALEN|||||ANALYZER||P|1");
     let mut seq = 0;
-    for (order, missing) in st.pending_worklist() {
+    for (order, missing_all) in st.pending_worklist() {
+        let missing: Vec<String> = match only_department {
+            Some(dept) => missing_all
+                .into_iter()
+                .filter(|c| st.test(c).map(|t| t.department == dept).unwrap_or(false))
+                .collect(),
+            None => missing_all,
+        };
+        if missing.is_empty() {
+            continue;
+        }
         if let Some(acc) = only_accession {
             if !acc.is_empty() && !order.accession.eq_ignore_ascii_case(acc) {
                 continue;

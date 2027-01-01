@@ -1,6 +1,6 @@
 [package]
 name = "galen"
-version = "2.0.0"
+version = "3.0.0"
 edition = "2021"
 description = "Galen - free pathology laboratory information system with analyzer interfacing, barcodes, billing and reporting. Single Rust binary, offline, no licence fees."
 license = "LicenseRef-Galen-Free-1.0"

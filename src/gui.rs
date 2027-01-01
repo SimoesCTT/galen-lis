@@ -4,6 +4,7 @@
 //! reports, catalogue, settings and the audit log.
 
 use crate::analyzer;
+use crate::pages;
 use crate::model::*;
 use crate::report;
 use crate::sha256::sha256_hex;
@@ -352,9 +353,10 @@ fn page(st: &State, user: &str, title: &str, body: &str) -> String {
          <header><div><div class=\"brand\">GALEN<span>.</span></div>\
          <div class=\"sub\">Free pathology laboratory system — {}</div></div>\
          <div class=\"sub\">{} &nbsp;|&nbsp; {} &nbsp;|&nbsp; <a style=\"color:#c9a227\" href=\"/logout\">Log out</a></div></header>\
-         <nav><a href=\"/\">Dashboard</a><a href=\"/orders\">Orders</a><a href=\"/patients\">Patients</a>\
-         <a href=\"/doctors\">Doctors</a><a href=\"/analyzer\">Analyzer interface</a><a href=\"/billing\">Billing</a>\
-         <a href=\"/specimens\">Specimens</a><a href=\"/cases\">Histo/Micro</a><a href=\"/qc\">QC</a><a href=\"/instruments\">Instruments</a><a href=\"/inventory\">Inventory</a><a href=\"/exports\">Exports</a><a href=\"/catalogue\">Test catalogue</a><a href=\"/outbox\">Outbox</a>\
+         <nav><a href=\"/\">Dashboard</a><a href=\"/departments\">Departments</a><a href=\"/orders\">Orders</a><a href=\"/patients\">Patients</a>\
+         <a href=\"/doctors\">Doctors</a><a href=\"/appointments\">Appointments</a><a href=\"/centres\">Collection centres</a><a href=\"/couriers\">Couriers</a>\
+         <a href=\"/analyzer\">Analyzer interface</a><a href=\"/billing\">Billing</a>\
+         <a href=\"/specimens\">Specimens</a><a href=\"/bloodbank\">Blood bank</a><a href=\"/referrals\">Referred / custody</a><a href=\"/cases\">Histo/Micro</a><a href=\"/qc\">QC</a><a href=\"/instruments\">Instruments</a><a href=\"/inventory\">Inventory</a><a href=\"/exports\">Exports</a><a href=\"/catalogue\">Test catalogue</a><a href=\"/outbox\">Outbox</a>\
          <a href=\"/audit\">Audit</a><a href=\"/settings\">Settings</a></nav>\
          <main>{body}</main></body></html>",
         report::esc(title),
@@ -429,6 +431,16 @@ fn route(app: &Shared, req: &Request) -> Response {
         Some(s) => s,
         None => return Response::html(login_page("")),
     };
+    // Courier isolation: courier logins only ever see their own runs and
+    // specimens, never patient results or the rest of the laboratory.
+    if role == "courier"
+        && !matches!(
+            req.path.as_str(),
+            "/courier" | "/run" | "/run-action" | "/scan-pickup" | "/bag" | "/incident"
+        )
+    {
+        return Response::redirect("/courier");
+    }
     let db_path = app.db_path.clone();
     let st = &mut app.state;
     let f = &req.form;
@@ -498,6 +510,18 @@ fn route(app: &Shared, req: &Request) -> Response {
                         let overdue = st.orders.iter().filter(|o| o.status != OrderStatus::Reported && o.status != OrderStatus::Cancelled && now_unix() - o.created > 86400).count();
                         if overdue > 0 {
                             alerts.push_str(&format!("<div class=\"err\">{overdue} order(s) open more than 24 hours.</div>"));
+                        }
+                        let stability = st.stability_alerts(2).len();
+                        if stability > 0 {
+                            alerts.push_str(&format!("<div class=\"err\"><strong>{stability} specimen(s) at stability late-risk</strong> — see <a href=\"/couriers\">couriers</a>.</div>"));
+                        }
+                        let overdue_ref = st.overdue_referrals().len();
+                        if overdue_ref > 0 {
+                            alerts.push_str(&format!("<div class=\"err\">{overdue_ref} referred test(s) overdue — see <a href=\"/referrals\">referred / custody</a>.</div>"));
+                        }
+                        let today_appts = st.full.appointments.iter().filter(|a| a.date == fmt_date(now_unix()) && (a.status == "Booked" || a.status == "Checked in")).count();
+                        if today_appts > 0 {
+                            alerts.push_str(&format!("<div class=\"msg\">{today_appts} appointment(s) today — see <a href=\"/appointments\">appointments</a>.</div>"));
                         }
                         alerts
                     },
@@ -1069,12 +1093,14 @@ fn route(app: &Shared, req: &Request) -> Response {
             }
         }
         ("GET", "/catalogue") => {
+            let dept_filter = req.query.get("department").cloned().unwrap_or_default();
             let mut rows = String::new();
-            for t in &st.tests {
+            for t in st.tests.iter().filter(|t| dept_filter.is_empty() || t.department == dept_filter) {
                 rows.push_str(&format!(
-                    "<tr><td><strong>{}</strong></td><td>{}</td><td>{}</td><td>{}</td>\
+                    "<tr><td><strong>{}</strong></td><td>{}</td><td>{}</td><td>{}</td><td>{}</td>\
                      <td>{} - {}</td><td>{} / {}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
                     report::esc(&t.code),
+                    report::esc(&t.department),
                     report::esc(&t.name),
                     report::esc(&t.loinc),
                     report::esc(&t.unit),
@@ -1096,7 +1122,7 @@ fn route(app: &Shared, req: &Request) -> Response {
                 "{}<div class=\"card\"><h2>Test catalogue ({})</h2>\
                  <p><small>Seed intervals/prices are starting points. Replace with this laboratory's validated \
                  reference intervals, prices and {} codes before clinical use.</small></p>\
-                 <table><tr><th>Code</th><th>Test</th><th>LOINC</th><th>Unit</th><th>Reference</th><th>Critical</th><th>Specimen</th><th>Price</th><th>{}</th></tr>{rows}</table></div>\
+                 <table><tr><th>Code</th><th>Department</th><th>Test</th><th>LOINC</th><th>Unit</th><th>Reference</th><th>Critical</th><th>Specimen</th><th>Price</th><th>{}</th></tr>{rows}</table></div>\
                  <div class=\"card\"><h2>Add / update test</h2><form method=\"post\" action=\"/catalogue\">\
                  <label>Code</label><input name=\"code\" required> <label>Name</label><input name=\"name\" required size=\"36\">\
                  <label>LOINC</label><input name=\"loinc\"> <label>Unit</label><input name=\"unit\" required>\
@@ -1105,14 +1131,21 @@ fn route(app: &Shared, req: &Request) -> Response {
                  <label>Specimen</label><input name=\"specimen\" value=\"Serum\">\
                  <label>Price (major currency units)</label><input name=\"price\" value=\"0\">\
                  <label>{} code for {}</label><input name=\"billing_code\">\
-                 <label>Analyzer codes (comma separated)</label><input name=\"analyzer_codes\" size=\"44\"><br>\
+                 <label>Analyzer codes (comma separated)</label><input name=\"analyzer_codes\" size=\"44\">\
+                 <label>Department</label><select name=\"department\">{}</select>\
+                 <label>Subsection</label><input name=\"subsection\">\
+                 <label>Result type</label><select name=\"result_type\"><option>numeric</option><option>qualitative</option><option>text</option><option>culture</option></select>\
+                 <label>Turnaround hours / stability hours</label><input name=\"turnaround_hours\" value=\"24\" size=\"5\"><input name=\"stability_hours\" value=\"72\" size=\"5\">\
+                 <label>Preparation / fasting instructions</label><input name=\"prep_instructions\" size=\"50\">\
+                 <label>Send-away laboratory (blank = in-house)</label><input name=\"send_away_lab\" size=\"36\"><br>\
                  <button>Save test</button></form></div>",
                 flash(req),
                 st.tests.len(),
                 st.config.market.billing_code_label(),
                 st.config.market.billing_code_label(),
                 st.config.market.billing_code_label(),
-                st.config.market.code()
+                st.config.market.code(),
+                pages::dept_select_options(st)
             )))
         }
         ("POST", "/catalogue") => {
@@ -1151,6 +1184,19 @@ fn route(app: &Shared, req: &Request) -> Response {
                         .filter(|s| !s.is_empty())
                         .collect(),
                     unit_conversions: conversions,
+                    department: {
+                        let d = get("department");
+                        if d.is_empty() { "BIOCHEM".into() } else { d }
+                    },
+                    subsection: get("subsection"),
+                    result_type: {
+                        let r = get("result_type");
+                        if r.is_empty() { "numeric".into() } else { r }
+                    },
+                    turnaround_hours: geti("turnaround_hours").max(1),
+                    prep_instructions: get("prep_instructions"),
+                    stability_hours: geti("stability_hours").max(1),
+                    send_away_lab: get("send_away_lab"),
                 };
                 match existing {
                     Some(i) => st.tests[i] = test,
@@ -1211,9 +1257,12 @@ fn route(app: &Shared, req: &Request) -> Response {
             let mut user_rows = String::new();
             for u in &st.users {
                 user_rows.push_str(&format!(
-                    "<tr><td>{}</td><td>{}</td></tr>",
+                    "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
                     report::esc(&u.name),
-                    report::esc(&u.role)
+                    report::esc(&u.role),
+                    report::esc(&u.departments.join(", ")),
+                    if u.centre_id > 0 { st.centre_name(u.centre_id) } else { "all centres".into() },
+                    if u.courier_id > 0 { st.courier_name(u.courier_id) } else { String::new() }
                 ));
             }
             Response::html(page(st, &user, "Settings", &format!(
@@ -1238,12 +1287,16 @@ fn route(app: &Shared, req: &Request) -> Response {
                  <button>Save settings</button></form>\
                  <p><small>Plain SMTP to a local relay. For authenticated/TLS submission, point Galen at the \
                  lab mail server's internal relay — patient data stays inside the lab network.</small></p></div>\
-                 <div class=\"card\"><h2>Users</h2><table><tr><th>Name</th><th>Role</th></tr>{user_rows}</table>\
+                 <div class=\"card\"><h2>Users</h2><table><tr><th>Name</th><th>Role</th><th>Departments</th><th>Centre</th><th>Courier</th></tr>{user_rows}</table>\
                  <form method=\"post\" action=\"/users\">\
                  <label>Name</label><input name=\"name\" required>\
-                 <label>Role</label><select name=\"role\"><option>scientist</option><option>reception</option><option>admin</option></select>\
+                 <label>Role</label><select name=\"role\"><option>scientist</option><option>supervisor</option><option>reception</option><option>collector</option><option>courier</option><option>admin</option></select>\
                  <label>Password</label><input name=\"password\" type=\"password\" required>\
+                 <label>Departments (comma separated codes; blank = all for scientist, ALL = all)</label><input name=\"departments\" size=\"44\" placeholder=\"BIOCHEM,HAEM\">\
+                 <label>Collection centre id (0 = all centres; centre staff see only their site)</label><input name=\"centre_id\" value=\"0\" size=\"5\">\
+                 <label>Courier id (courier role only; sees only own runs)</label><input name=\"courier_id\" value=\"0\" size=\"5\">\
                  <button>Add / reset user</button></form>\
+                 <p><small>Department assignments restrict validation to those departments. Centre assignment restricts patients/appointments/specimens to that site. Courier logins only see their own runs and specimens, never results.</small></p>\
                  <p><small>Default login is admin / galen — change it immediately by resetting the admin password here.</small></p></div>",
                 flash(req),
                 report::esc(&c.lab_name),
@@ -1293,15 +1346,26 @@ fn route(app: &Shared, req: &Request) -> Response {
             } else {
                 let name = get("name");
                 let hash = hash_password(&name, &get("password"));
+                let departments: Vec<String> = get("departments")
+                    .split(',')
+                    .map(|s| s.trim().to_ascii_uppercase())
+                    .filter(|s| !s.is_empty())
+                    .collect();
                 match st.users.iter_mut().find(|u| u.name == name) {
                     Some(u) => {
                         u.role = get("role");
                         u.password_hash = hash;
+                        u.departments = departments;
+                        u.centre_id = geti("centre_id");
+                        u.courier_id = geti("courier_id");
                     }
                     None => st.users.push(User {
                         name: name.clone(),
                         role: get("role"),
                         password_hash: hash,
+                        departments,
+                        centre_id: geti("centre_id"),
+                        courier_id: geti("courier_id"),
                     }),
                 }
                 st.audit(&user, "user.save", &name);
@@ -1310,10 +1374,13 @@ fn route(app: &Shared, req: &Request) -> Response {
             }
         }
         ("GET", "/specimens") => {
+            let visible = st.visible_centre_ids(&user, &role);
             let mut rows = String::new();
-            for sp in st.full.specimens.iter().rev().take(200) {
+            for sp in st.full.specimens.iter().rev()
+                .filter(|sp| visible.as_ref().map(|v| v.contains(&sp.centre_id)).unwrap_or(true))
+                .take(200) {
                 rows.push_str(&format!(
-                    "<tr><td><a href=\"/order?id={}\">{}</a></td><td>{}</td><td>{}</td><td><strong>{}</strong></td><td>{}</td><td>{}</td>\
+                    "<tr><td><a href=\"/order?id={}\">{}</a><br><small>{}</small></td><td>{}</td><td>{}</td><td>{}</td><td><strong>{}</strong></td><td>{}</td><td>{}</td>\
                      <td><form method=\"post\" action=\"/specimen-action\" style=\"display:inline\">\
                      <input type=\"hidden\" name=\"specimen_id\" value=\"{}\">\
                      <select name=\"action\"><option value=\"receive\">Receive</option><option value=\"inlab\">In laboratory</option>\
@@ -1326,6 +1393,8 @@ fn route(app: &Shared, req: &Request) -> Response {
                      <button class=\"small\">Aliquot</button></form></td></tr>",
                     sp.order_id,
                     report::esc(&sp.accession),
+                    report::esc(&sp.barcode),
+                    report::esc(&sp.department),
                     report::esc(&sp.specimen_type),
                     report::esc(&sp.container),
                     report::esc(&sp.status),
@@ -1337,9 +1406,9 @@ fn route(app: &Shared, req: &Request) -> Response {
             }
             Response::html(page(st, &user, "Specimens", &format!(
                 "{}<div class=\"card\"><h2>Specimens &amp; chain of custody ({})</h2>\
-                 <p><small>One specimen per specimen type is created with every order. Receive, store, reject \
+                 <p><small>One specimen per department + specimen type is created with every order, routed to its department. Receive, store, reject \
                  (reason required), aliquot and dispose with a full audit trail.</small></p>\
-                 <table><tr><th>Accession</th><th>Type</th><th>Container</th><th>Status</th><th>Location</th><th></th><th>Action</th></tr>{rows}</table></div>",
+                 <table><tr><th>Accession / barcode</th><th>Department</th><th>Type</th><th>Container</th><th>Status</th><th>Location</th><th></th><th>Action</th></tr>{rows}</table></div>",
                 flash(req),
                 st.full.specimens.len()
             )))
@@ -1489,7 +1558,8 @@ fn route(app: &Shared, req: &Request) -> Response {
                  <h3>Add / update instrument</h3><form method=\"post\" action=\"/instruments\">\
                  <input name=\"name\" placeholder=\"Name\" required> <input name=\"vendor\" placeholder=\"Vendor\"> \
                  <input name=\"model\" placeholder=\"Model\">\
-                 <select name=\"discipline\"><option>Biochemistry</option><option>Haematology</option><option>Immunoassay</option><option>Coagulation</option><option>Urinalysis</option><option>Microbiology</option></select>\
+                 <input name=\"discipline\" placeholder=\"Discipline\">\
+                 <label>Department</label><select name=\"department\">{}</select>\
                  <select name=\"protocol\"><option>ASTM</option><option>HL7</option><option>CSV</option><option>Serial-TCP bridge</option></select>\
                  <input name=\"host\" placeholder=\"Host/IP\"> <input name=\"port\" placeholder=\"Port\" value=\"2575\" size=\"6\">\
                  <select name=\"status\"><option>Active</option><option>Maintenance</option><option>Offline</option></select>\
@@ -1499,7 +1569,8 @@ fn route(app: &Shared, req: &Request) -> Response {
                  Download pending worklist: <a href=\"/worklist\">ASTM worklist</a>.</small></p></div>\
                  <div class=\"card\"><h2>Interface message log</h2>\
                  <table><tr><th>Time</th><th>Direction</th><th>Protocol</th><th>Summary</th></tr>{msg_rows}</table></div>",
-                flash(req)
+                flash(req),
+                pages::dept_select_options(st)
             )))
         }
         ("POST", "/instruments") => {
@@ -1510,6 +1581,10 @@ fn route(app: &Shared, req: &Request) -> Response {
                 vendor: get("vendor"),
                 model: get("model"),
                 discipline: get("discipline"),
+                department: {
+                    let d = get("department");
+                    if d.is_empty() { get("discipline") } else { d }
+                },
                 protocol: get("protocol"),
                 host: get("host"),
                 port: get("port").parse().unwrap_or(2575),
@@ -1536,7 +1611,8 @@ fn route(app: &Shared, req: &Request) -> Response {
             redirect_msg("/instruments", "Instrument saved.")
         }
         ("GET", "/worklist") => {
-            let wl = analyzer::build_astm_worklist(st, None);
+            let dept = req.query.get("department").cloned();
+            let wl = analyzer::build_astm_worklist_filtered(st, None, dept.as_deref());
             st.log_message("Outbound", "ASTM", "worklist download", &wl);
             save_state(st, &db_path);
             Response::text(wl.replace('\u{0005}', "").replace('\u{0004}', ""), "text/plain; charset=utf-8")
@@ -1672,7 +1748,11 @@ fn route(app: &Shared, req: &Request) -> Response {
                  <p>CSV exports: <a href=\"/export?kind=patients\">patients</a> · \
                  <a href=\"/export?kind=orders\">orders</a> · <a href=\"/export?kind=results\">results</a> · \
                  <a href=\"/export?kind=invoices\">invoices</a> · <a href=\"/export?kind=specimens\">specimens</a> · \
-                 <a href=\"/export?kind=audit\">audit</a></p>\
+                 <a href=\"/export?kind=audit\">audit</a> · <a href=\"/export?kind=departments\">departments</a> ·\
+                 <a href=\"/export?kind=components\">blood components</a> · <a href=\"/export?kind=referrals\">referrals</a> ·\
+                 <a href=\"/export?kind=custody\">toxicology custody</a> · <a href=\"/export?kind=centres\">collection centres</a> ·\
+                 <a href=\"/export?kind=appointments\">appointments</a> · <a href=\"/export?kind=manifests\">transport manifests</a> ·\
+                 <a href=\"/export?kind=runs\">courier runs</a> · <a href=\"/export?kind=incidents\">transport incidents</a></p>\
                  <p>Payer claim export ({}): <a href=\"/claims\">download claim file</a></p>\
                  <p><small>The whole laboratory database is one JSON file. Back it up by copying it; \
                  restore by replacing it while Galen is stopped. No cloud, no lock-in — your data is yours.</small></p></div>",
@@ -1691,6 +1771,62 @@ fn route(app: &Shared, req: &Request) -> Response {
         }
         ("GET", "/claims") => {
             Response::text(report::claim_export(st), "text/plain; charset=utf-8")
+        }
+        ("GET", "/departments") => Response::html(page(st, &user, "Departments",
+            &format!("{}{}", flash(req), pages::departments_page(st)))),
+        ("GET", "/department") => {
+            let code = req.query.get("code").cloned().unwrap_or_default();
+            Response::html(page(st, &user, "Department",
+                &format!("{}{}", flash(req), pages::department_page(st, &code))))
+        }
+        ("GET", "/bloodbank") => Response::html(page(st, &user, "Blood bank",
+            &format!("{}{}", flash(req), pages::bloodbank_page(st)))),
+        ("GET", "/referrals") => Response::html(page(st, &user, "Referred / custody",
+            &format!("{}{}", flash(req), pages::referrals_page(st)))),
+        ("GET", "/centres") => Response::html(page(st, &user, "Collection centres",
+            &format!("{}{}", flash(req), pages::centres_page(st, &user, &role)))),
+        ("GET", "/appointments") => {
+            let date = req.query.get("date").cloned().unwrap_or_default();
+            Response::html(page(st, &user, "Appointments",
+                &format!("{}{}", flash(req), pages::appointments_page(st, &user, &role, &date))))
+        }
+        ("GET", "/couriers") => Response::html(page(st, &user, "Couriers",
+            &format!("{}{}", flash(req), pages::couriers_page(st)))),
+        ("GET", "/courier") => Response::html(page(st, &user, "My courier runs",
+            &format!("{}{}", flash(req), pages::courier_home_page(st, &user)))),
+        ("GET", "/run") => {
+            let id: i64 = req.query.get("id").and_then(|v| v.parse().ok()).unwrap_or(0);
+            Response::html(page(st, &user, "Courier run",
+                &format!("{}{}", flash(req), pages::run_page(st, &user, &role, id))))
+        }
+        ("POST", "/department-supervisor") | ("POST", "/bloodbank")
+        | ("POST", "/referral-action") | ("POST", "/custody") | ("POST", "/custody-transfer")
+        | ("POST", "/centres") | ("POST", "/appointments") | ("POST", "/walkin")
+        | ("POST", "/appointment-action") | ("POST", "/couriers") | ("POST", "/run-action")
+        | ("POST", "/bag") | ("POST", "/scan-pickup") | ("POST", "/scan-delivery")
+        | ("POST", "/incident") => {
+            match pages::handle_post(st, &user, &role, &req.path, f) {
+                Ok((to, msg)) => {
+                    save_state(st, &db_path);
+                    if to.contains('?') {
+                        Response::redirect(&format!("{to}&msg={}", enc(&msg)))
+                    } else {
+                        redirect_msg(&to, &msg)
+                    }
+                }
+                Err(e) => redirect_err(
+                    match req.path.as_str() {
+                        "/bloodbank" => "/bloodbank",
+                        "/referral-action" | "/custody" | "/custody-transfer" => "/referrals",
+                        "/centres" => "/centres",
+                        "/appointments" | "/walkin" | "/appointment-action" => "/appointments",
+                        "/couriers" => "/couriers",
+                        _ if role == "courier" => "/courier",
+                        _ => "/couriers",
+                    },
+                    &e,
+                ),
+            }
         }
         _ => {
             let mut r = Response::html(page(

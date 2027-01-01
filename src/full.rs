@@ -16,22 +16,30 @@ pub struct Specimen {
     pub id: i64,
     pub order_id: i64,
     pub accession: String,
+    pub barcode: String,
     pub specimen_type: String,
     pub container: String,
-    pub status: String, // Collected / Received / In laboratory / Stored / Rejected / Disposed
+    pub department: String,
+    pub centre_id: i64,
+    pub status: String, // Expected / Collected / In transit / Received / In laboratory / Stored / Rejected / Disposed / Lost in transit
     pub location: String,
     pub collected_by: String,
     pub collected_at: i64,
     pub received_by: String,
     pub received_at: i64,
     pub rejection_reason: String,
+    pub condition_on_arrival: String,
+    pub temperature_on_arrival: String,
     pub parent_id: i64, // aliquot of specimen id, 0 = primary
+    pub custody: Vec<String>,
+    pub created: i64,
 }
 
 #[derive(Clone, Debug)]
 pub struct Panel {
     pub code: String,
     pub name: String,
+    pub department: String,
     pub test_codes: Vec<String>,
 }
 
@@ -42,6 +50,7 @@ pub struct Instrument {
     pub vendor: String,
     pub model: String,
     pub discipline: String,
+    pub department: String,
     pub protocol: String, // ASTM / HL7 / CSV / Serial-TCP bridge
     pub host: String,
     pub port: u16,
@@ -131,70 +140,26 @@ pub struct FullData {
     pub critical_calls: Vec<CriticalCall>,
     pub cases: Vec<LabCase>,
     pub case_seq: i64,
+    pub departments: Vec<crate::departments::Department>,
+    pub components: Vec<crate::departments::BloodComponent>,
+    pub referrals: Vec<crate::departments::Referral>,
+    pub custody: Vec<crate::departments::CustodyRecord>,
+    pub centres: Vec<crate::collections::CollectionCentre>,
+    pub appointments: Vec<crate::collections::Appointment>,
+    pub couriers: Vec<crate::collections::Courier>,
+    pub vehicles: Vec<crate::collections::Vehicle>,
+    pub runs: Vec<crate::collections::CourierRun>,
+    pub bags: Vec<crate::collections::TransportBag>,
+    pub incidents: Vec<crate::collections::TransportIncident>,
 }
 
 impl FullData {
     pub fn seeded() -> FullData {
-        let panel = |code: &str, name: &str, tests: &[&str]| Panel {
-            code: code.into(),
-            name: name.into(),
-            test_codes: tests.iter().map(|s| s.to_string()).collect(),
-        };
         FullData {
-            panels: vec![
-                panel("FBC", "Full blood count", &["HB", "WCC", "PLT"]),
-                panel("EUC", "Electrolytes, urea, creatinine", &["NA", "K", "UREA", "CREA"]),
-                panel("LFT", "Liver function tests", &["ALT", "AST", "ALP", "BILI"]),
-                panel("LIPIDS", "Lipid profile", &["CHOL", "TRIG"]),
-                panel("DIABETES", "Diabetes screen", &["GLU", "HBA1C"]),
-                panel("IRON", "Iron studies (ferritin)", &["FERR", "HB"]),
-                panel(
-                    "GENERAL",
-                    "General health screen",
-                    &["FBC", "EUC", "LFT", "LIPIDS", "GLU"],
-                ),
-            ],
-            instruments: vec![
-                Instrument {
-                    id: 0,
-                    name: "Biochemistry analyzer".into(),
-                    vendor: "".into(),
-                    model: "".into(),
-                    discipline: "Biochemistry".into(),
-                    protocol: "ASTM".into(),
-                    host: "".into(),
-                    port: 2575,
-                    status: "Active".into(),
-                    last_seen: 0,
-                    notes: "Configure vendor/model and dialect codes in catalogue.".into(),
-                },
-                Instrument {
-                    id: 0,
-                    name: "Haematology analyzer".into(),
-                    vendor: "".into(),
-                    model: "".into(),
-                    discipline: "Haematology".into(),
-                    protocol: "ASTM".into(),
-                    host: "".into(),
-                    port: 2575,
-                    status: "Active".into(),
-                    last_seen: 0,
-                    notes: "".into(),
-                },
-                Instrument {
-                    id: 0,
-                    name: "Immunoassay analyzer".into(),
-                    vendor: "".into(),
-                    model: "".into(),
-                    discipline: "Immunoassay".into(),
-                    protocol: "HL7".into(),
-                    host: "".into(),
-                    port: 2575,
-                    status: "Active".into(),
-                    last_seen: 0,
-                    notes: "".into(),
-                },
-            ],
+            panels: crate::departments::department_panels(),
+            instruments: crate::departments::department_instruments(),
+            departments: crate::departments::seed_departments(),
+            centres: crate::collections::seed_centres(),
             ..Default::default()
         }
     }
@@ -237,8 +202,11 @@ impl FullData {
                                 ("id", n(x.id)),
                                 ("order_id", n(x.order_id)),
                                 ("accession", s(&x.accession)),
+                                ("barcode", s(&x.barcode)),
                                 ("specimen_type", s(&x.specimen_type)),
                                 ("container", s(&x.container)),
+                                ("department", s(&x.department)),
+                                ("centre_id", n(x.centre_id)),
                                 ("status", s(&x.status)),
                                 ("location", s(&x.location)),
                                 ("collected_by", s(&x.collected_by)),
@@ -246,7 +214,11 @@ impl FullData {
                                 ("received_by", s(&x.received_by)),
                                 ("received_at", n(x.received_at)),
                                 ("rejection_reason", s(&x.rejection_reason)),
+                                ("condition_on_arrival", s(&x.condition_on_arrival)),
+                                ("temperature_on_arrival", s(&x.temperature_on_arrival)),
                                 ("parent_id", n(x.parent_id)),
+                                ("custody", Json::Arr(x.custody.iter().map(|c| s(c)).collect())),
+                                ("created", n(x.created)),
                             ])
                         })
                         .collect(),
@@ -261,6 +233,7 @@ impl FullData {
                             Json::obj(vec![
                                 ("code", s(&x.code)),
                                 ("name", s(&x.name)),
+                                ("department", s(&x.department)),
                                 (
                                     "test_codes",
                                     Json::Arr(x.test_codes.iter().map(|c| s(c)).collect()),
@@ -282,6 +255,7 @@ impl FullData {
                                 ("vendor", s(&x.vendor)),
                                 ("model", s(&x.model)),
                                 ("discipline", s(&x.discipline)),
+                                ("department", s(&x.department)),
                                 ("protocol", s(&x.protocol)),
                                 ("host", s(&x.host)),
                                 ("port", n(x.port as i64)),
@@ -403,6 +377,17 @@ impl FullData {
                         .collect(),
                 ),
             ),
+            ("departments", Json::Arr(self.departments.iter().map(|d| d.to_json()).collect())),
+            ("components", Json::Arr(self.components.iter().map(crate::departments::component_to_json).collect())),
+            ("referrals", Json::Arr(self.referrals.iter().map(crate::departments::referral_to_json).collect())),
+            ("custody", Json::Arr(self.custody.iter().map(crate::departments::custody_to_json).collect())),
+            ("centres", Json::Arr(self.centres.iter().map(crate::collections::centre_to_json).collect())),
+            ("appointments", Json::Arr(self.appointments.iter().map(crate::collections::appointment_to_json).collect())),
+            ("couriers", Json::Arr(self.couriers.iter().map(crate::collections::courier_to_json).collect())),
+            ("vehicles", Json::Arr(self.vehicles.iter().map(crate::collections::vehicle_to_json).collect())),
+            ("runs", Json::Arr(self.runs.iter().map(crate::collections::run_to_json).collect())),
+            ("bags", Json::Arr(self.bags.iter().map(crate::collections::bag_to_json).collect())),
+            ("incidents", Json::Arr(self.incidents.iter().map(crate::collections::incident_to_json).collect())),
         ])
     }
 
@@ -424,8 +409,14 @@ impl FullData {
                     id: gi(x, "id"),
                     order_id: gi(x, "order_id"),
                     accession: g(x, "accession"),
+                    barcode: g(x, "barcode"),
                     specimen_type: g(x, "specimen_type"),
                     container: g(x, "container"),
+                    department: {
+                        let d = g(x, "department");
+                        if d.is_empty() { "BIOCHEM".into() } else { d }
+                    },
+                    centre_id: gi(x, "centre_id"),
                     status: g(x, "status"),
                     location: g(x, "location"),
                     collected_by: g(x, "collected_by"),
@@ -433,7 +424,11 @@ impl FullData {
                     received_by: g(x, "received_by"),
                     received_at: gi(x, "received_at"),
                     rejection_reason: g(x, "rejection_reason"),
+                    condition_on_arrival: g(x, "condition_on_arrival"),
+                    temperature_on_arrival: g(x, "temperature_on_arrival"),
                     parent_id: gi(x, "parent_id"),
+                    custody: x.get("custody").map(|a| a.as_arr().iter().map(|i| i.as_str().to_string()).collect()).unwrap_or_default(),
+                    created: gi(x, "created"),
                 })
                 .collect(),
             panels: arr("panels")
@@ -441,6 +436,7 @@ impl FullData {
                 .map(|x| Panel {
                     code: g(x, "code"),
                     name: g(x, "name"),
+                    department: g(x, "department"),
                     test_codes: x
                         .get("test_codes")
                         .map(|a| a.as_arr().iter().map(|i| i.as_str().to_string()).collect())
@@ -455,6 +451,10 @@ impl FullData {
                     vendor: g(x, "vendor"),
                     model: g(x, "model"),
                     discipline: g(x, "discipline"),
+                    department: {
+                        let d = g(x, "department");
+                        if d.is_empty() { g(x, "discipline") } else { d }
+                    },
                     protocol: g(x, "protocol"),
                     host: g(x, "host"),
                     port: gi(x, "port") as u16,
@@ -538,6 +538,17 @@ impl FullData {
                     reported_at: gi(x, "reported_at"),
                 })
                 .collect(),
+            departments: arr("departments").iter().map(crate::departments::Department::from_json).collect(),
+            components: arr("components").iter().map(crate::departments::component_from_json).collect(),
+            referrals: arr("referrals").iter().map(crate::departments::referral_from_json).collect(),
+            custody: arr("custody").iter().map(crate::departments::custody_from_json).collect(),
+            centres: arr("centres").iter().map(crate::collections::centre_from_json).collect(),
+            appointments: arr("appointments").iter().map(crate::collections::appointment_from_json).collect(),
+            couriers: arr("couriers").iter().map(crate::collections::courier_from_json).collect(),
+            vehicles: arr("vehicles").iter().map(crate::collections::vehicle_from_json).collect(),
+            runs: arr("runs").iter().map(crate::collections::run_from_json).collect(),
+            bags: arr("bags").iter().map(crate::collections::bag_from_json).collect(),
+            incidents: arr("incidents").iter().map(crate::collections::incident_from_json).collect(),
         };
         if fd.panels.is_empty() {
             fd.panels = FullData::seeded().panels;
@@ -600,6 +611,13 @@ impl State {
             "dispose" => spec.status = "Disposed".into(),
             _ => return Err(format!("unknown specimen action {action}")),
         }
+        spec.custody.push(format!(
+            "{} {} by {} {}",
+            fmt_datetime(now_unix()),
+            action,
+            actor,
+            detail
+        ));
         let acc = spec.accession.clone();
         self.audit(actor, "specimen.action", &format!("{acc} {action} {detail}"));
         Ok(())
@@ -637,8 +655,20 @@ impl State {
         new_value: &str,
         reason: &str,
     ) -> Result<i64, String> {
-        if role != "scientist" && role != "admin" {
-            return Err("only a scientist or admin can amend results".into());
+        if role != "scientist" && role != "supervisor" && role != "admin" {
+            return Err("only a scientist, department supervisor or admin can amend results".into());
+        }
+        let amend_dept = self
+            .results
+            .iter()
+            .find(|r| r.id == result_id)
+            .and_then(|r| self.test(&r.test_code))
+            .map(|t| t.department.clone())
+            .unwrap_or_default();
+        if !amend_dept.is_empty() && !self.can_validate_department(actor, role, &amend_dept) {
+            return Err(format!(
+                "you are not assigned to the {amend_dept} department and cannot amend its results"
+            ));
         }
         if reason.trim().is_empty() {
             return Err("amendment reason is required".into());
@@ -758,6 +788,25 @@ impl State {
         report_text: &str,
         report: bool,
     ) -> Result<(), String> {
+        if report {
+            let discipline = self
+                .full
+                .cases
+                .iter()
+                .find(|c| c.id == case_id)
+                .map(|c| c.discipline.clone())
+                .ok_or("unknown case")?;
+            let dept = match discipline.as_str() {
+                "Microbiology" => "MICRO",
+                "Cytology" => "CYTO",
+                _ => "HISTO",
+            };
+            if !self.can_validate_department(actor, role, dept) {
+                return Err(format!(
+                    "you are not assigned to the {dept} department and cannot report its cases"
+                ));
+            }
+        }
         let case = self
             .full
             .cases
@@ -770,8 +819,8 @@ impl State {
         case.sensitivity = sensitivity.into();
         case.report_text = report_text.into();
         if report {
-            if role != "scientist" && role != "admin" {
-                return Err("only a scientist or admin can report a case".into());
+            if role != "scientist" && role != "supervisor" && role != "admin" {
+                return Err("only a scientist, department supervisor or admin can report a case".into());
             }
             if report_text.trim().is_empty() {
                 return Err("report text is required before reporting".into());
