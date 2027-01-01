@@ -1,0 +1,48 @@
+# Galen validation & commissioning protocol
+
+For the laboratory's accreditation file (ISO 15189 / NATA-RCPA / HCSA /
+CLIA-CAP assessors inspect software records). Galen is workflow software;
+the laboratory validates it in its own environment.
+
+## 1. Installation check
+- [ ] Binary version recorded (`galen version`)
+- [ ] Database file location and backup procedure documented
+- [ ] Default admin password changed; named users created per role
+- [ ] Market pack, tax rate, lab details set in Settings
+
+## 2. Catalogue verification
+- [ ] Every test's reference interval replaced with the lab's validated
+      interval (source document referenced)
+- [ ] Critical limits approved by laboratory director
+- [ ] Prices and billing codes (MBS / fee schedule / CPT / tariff) verified
+- [ ] Analyzer dialect codes entered for each instrument model
+
+## 3. Interface proof (no patient samples)
+- [ ] Analyzer simulator run for a synthetic order; results held for
+      validation, none auto-released
+- [ ] Unknown accession and unknown analyzer code rejected with errors
+- [ ] Unit conversion checked (e.g. glucose mg/dL → mmol/L)
+- [ ] Critical value and delta-check holds demonstrated
+
+## 4. Instrument commissioning (per analyzer)
+- [ ] Host connection specification obtained from vendor
+- [ ] QC material run through the physical analyzer; Galen values match
+      instrument printout exactly (attach both)
+- [ ] Patient-sample parallel run: Galen vs current system for an agreed
+      number of samples; discrepancies resolved and signed off
+- [ ] Barcode labels scan correctly on the instrument
+- [ ] Downtime procedure documented (manual entry + validation, or revert)
+
+## 5. Reporting & billing
+- [ ] Patient and doctor report formats approved by laboratory director
+- [ ] Email relay tested; no patient data leaves lab-controlled systems
+      except to the intended recipient
+- [ ] Invoice tax treatment and billing codes verified with accountant /
+      payer rules
+
+## 6. Ongoing
+- [ ] Audit hash chain checked (`galen check`) on a schedule
+- [ ] QC rules reviewed; rejected QC blocks validation until resolved
+- [ ] Backups tested by restore
+
+Sign-off: Laboratory director ______________ Date __________

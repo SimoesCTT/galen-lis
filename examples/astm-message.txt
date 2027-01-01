@@ -1,0 +1,7 @@
+H|\^&|||Mindray BS-480|||||LIS||P|1|20270102090000
+P|1||MRN000001||DEMO^Patient
+O|1|G260102-0001||^^^ALL|R
+R|1|^^^GLUC|5.4|mmol/L|3.9-5.5|N||F
+R|2|^^^CREAT|72|umol/L|45-90|N||F
+R|3|^^^K+|4.2|mmol/L|3.5-5.1|N||F
+L|1|N

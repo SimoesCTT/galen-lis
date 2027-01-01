@@ -1,0 +1,20 @@
+Galen Free Licence 1.0
+
+Copyright (c) 2026 Americo Simoes (OLYSSIPO).
+
+Galen is completely free. Any laboratory, clinic, hospital or individual
+may use, install and run Galen, for any purpose including commercial
+laboratory operation, at no charge, forever. There are no licence fees,
+no per-analyzer fees, no user limits and no expiry.
+
+You may study and modify the source for your own laboratory's use.
+
+Linux distributions, app stores and other redistributors may not package,
+redistribute or sell this software, in whole or in part, without prior
+written permission from the copyright holder. Direct users to the
+official Galen release instead.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND. The
+laboratory using Galen is responsible for validating it in its own
+environment, configuring its own reference intervals, prices and billing
+codes, and for the professional validation of every result before release.
