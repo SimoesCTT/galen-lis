@@ -437,6 +437,7 @@ pub struct State {
     pub next_id: i64,
     pub accession_seq: i64,
     pub invoice_seq: i64,
+    pub full: crate::full::FullData,
 }
 
 impl State {
@@ -460,6 +461,7 @@ impl State {
             next_id: 1,
             accession_seq: 0,
             invoice_seq: 0,
+            full: crate::full::FullData::seeded(),
         };
         st.audit("system", "init", "Galen database created with seed catalogue");
         st
@@ -599,6 +601,7 @@ impl State {
         if self.patient(patient_id).is_none() {
             return Err("unknown patient".into());
         }
+        let test_codes = self.full.expand_panels(&test_codes);
         if test_codes.is_empty() {
             return Err("order has no tests".into());
         }
@@ -621,6 +624,39 @@ impl State {
             created: now_unix(),
             collected: now_unix(),
         });
+        // Chain of custody: one specimen per specimen type in the order.
+        let mut specimen_types: Vec<String> = vec![];
+        for code in &self.orders.last().unwrap().test_codes.clone() {
+            if let Some(t) = self.test(code) {
+                if !specimen_types.contains(&t.specimen) {
+                    specimen_types.push(t.specimen.clone());
+                }
+            }
+        }
+        for specimen_type in specimen_types {
+            let sid = self.id();
+            let container = match specimen_type.as_str() {
+                "EDTA whole blood" => "EDTA tube",
+                "Serum" => "Serum separator tube",
+                "Urine" => "Sterile urine container",
+                _ => "Specimen container",
+            };
+            self.full.specimens.push(crate::full::Specimen {
+                id: sid,
+                order_id: id,
+                accession: accession.clone(),
+                specimen_type,
+                container: container.into(),
+                status: "Collected".into(),
+                location: String::new(),
+                collected_by: actor.into(),
+                collected_at: now_unix(),
+                received_by: String::new(),
+                received_at: 0,
+                rejection_reason: String::new(),
+                parent_id: 0,
+            });
+        }
         self.audit(actor, "order.add", &accession);
         Ok(id)
     }
@@ -762,6 +798,31 @@ impl State {
             validated_at: 0,
             delta_pct,
         });
+        // Critical results enter the call log immediately.
+        let (flag_now, value_now) = {
+            let r = self.results.last().unwrap();
+            (r.flag.clone(), r.value)
+        };
+        if flag_now == "HH" || flag_now == "LL" {
+            let cid = self.id();
+            let doctor_name = self
+                .doctor(order.doctor_id)
+                .map(|d| d.name.clone())
+                .unwrap_or_default();
+            self.full.critical_calls.push(crate::full::CriticalCall {
+                id: cid,
+                result_id: id,
+                accession: order.accession.clone(),
+                test_code: test.code.clone(),
+                value: value_now.map(|v| format!("{v} {}", test.unit)).unwrap_or_default(),
+                called_to: doctor_name,
+                called_by: String::new(),
+                called_at: 0,
+                acknowledged_by: String::new(),
+                status: "Pending".into(),
+                notes: String::new(),
+            });
+        }
         if let Some(o) = self.orders.iter_mut().find(|o| o.id == order.id) {
             if o.status == OrderStatus::Received || o.status == OrderStatus::InProgress {
                 o.status = OrderStatus::ResultsPending;
@@ -1022,7 +1083,8 @@ impl State {
     pub fn to_json(&self) -> Json {
         let c = &self.config;
         Json::obj(vec![
-            ("galen_version", Json::s("1.0.0")),
+            ("galen_version", Json::s("2.0.0")),
+            ("full", self.full.to_json()),
             (
                 "config",
                 Json::obj(vec![
@@ -1512,6 +1574,9 @@ impl State {
                         .collect()
                 })
                 .unwrap_or_default(),
+            full: crate::full::FullData::from_json(
+                v.get("full").cloned().as_ref().unwrap_or(&Json::Null),
+            ),
         })
     }
 

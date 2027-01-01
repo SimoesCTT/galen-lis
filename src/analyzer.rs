@@ -317,13 +317,21 @@ pub fn ingest(
 }
 
 pub fn ingest_raw(st: &mut State, actor: &str, raw: &str) -> IngestReport {
-    match detect_and_parse(raw) {
-        Ok((source, items)) => ingest(st, actor, source, raw, items),
-        Err(e) => IngestReport {
-            accepted: vec![],
-            errors: vec![e],
-        },
-    }
+    let report = match detect_and_parse(raw) {
+        Ok((source, items)) => {
+            let r = ingest(st, actor, source, raw, items);
+            st.log_message("Inbound", source, &r.summary(), raw);
+            r
+        }
+        Err(e) => {
+            st.log_message("Inbound", "UNKNOWN", &format!("parse error: {e}"), raw);
+            IngestReport {
+                accepted: vec![],
+                errors: vec![e],
+            }
+        }
+    };
+    report
 }
 
 /// Build a synthetic ASTM message for an order, as a biochemistry analyzer
@@ -478,5 +486,152 @@ mod tests {
         let report = ingest_raw(&mut st, "analyzer", &raw);
         assert_eq!(report.accepted.len(), 0);
         assert_eq!(report.errors.len(), 2);
+    }
+}
+
+/// Extract accession from an ASTM host-query Q record, if present.
+/// Q|1|^ACCESSION||...  (query range in field 3 in most dialects)
+pub fn astm_query_accession(raw: &str) -> Option<String> {
+    let text = unframe_astm(raw).ok()?;
+    for line in text.split(['\r', '\n']) {
+        let f: Vec<&str> = line.trim().split('|').collect();
+        if f.first() == Some(&"Q") {
+            for field in f.iter().skip(1) {
+                for comp in field.split('^') {
+                    let c = comp.trim();
+                    if c.len() >= 6 && c.chars().any(|ch| ch.is_ascii_digit()) && c.contains('-') {
+                        return Some(c.to_string());
+                    }
+                }
+            }
+            return Some(String::new()); // query for all pending
+        }
+    }
+    None
+}
+
+/// Build an ASTM worklist response: H/P/O records for pending tests,
+/// framed with checksums, ENQ..EOT. This is the bidirectional half of
+/// analyzer interfacing — the instrument asks, Galen tells it what to run,
+/// so nobody re-keys orders at the analyzer.
+pub fn build_astm_worklist(st: &State, only_accession: Option<&str>) -> String {
+    let mut msg = String::from("\u{0005}");
+    let mut frame = 1u8;
+    let mut push = |msg: &mut String, rec: &str| {
+        msg.push_str(&frame_astm(frame, rec));
+        frame = frame % 8 + 1;
+    };
+    push(&mut msg, "H|\\^&|||GALEN|||||ANALYZER||P|1");
+    let mut seq = 0;
+    for (order, missing) in st.pending_worklist() {
+        if let Some(acc) = only_accession {
+            if !acc.is_empty() && !order.accession.eq_ignore_ascii_case(acc) {
+                continue;
+            }
+        }
+        seq += 1;
+        let patient = st.patient(order.patient_id);
+        push(
+            &mut msg,
+            &format!(
+                "P|{seq}||{}||{}",
+                patient.map(|p| p.mrn.as_str()).unwrap_or(""),
+                patient.map(|p| p.name.replace(' ', "^")).unwrap_or_default()
+            ),
+        );
+        let tests = missing
+            .iter()
+            .map(|c| {
+                let code = st
+                    .test(c)
+                    .and_then(|t| t.analyzer_codes.first().cloned())
+                    .unwrap_or_else(|| c.clone());
+                format!("^^^{code}")
+            })
+            .collect::<Vec<_>>()
+            .join("\\");
+        push(
+            &mut msg,
+            &format!(
+                "O|{seq}|{}||{}|{}",
+                order.accession,
+                tests,
+                if order.priority == "STAT" { "S" } else { "R" }
+            ),
+        );
+    }
+    push(&mut msg, "L|1|N");
+    msg.push('\u{0004}');
+    msg
+}
+
+/// HL7 ORM^O01 order message for one order (outbound to analyzer/EHR).
+pub fn build_hl7_orm(st: &State, order_id: i64) -> Result<String, String> {
+    let order = st.order(order_id).ok_or("unknown order")?;
+    let patient = st.patient(order.patient_id);
+    let (y, m, d, hh, mm, ss) = crate::model::civil(crate::model::now_unix());
+    let ts = format!("{y:04}{m:02}{d:02}{hh:02}{mm:02}{ss:02}");
+    let mut out = format!(
+        "MSH|^~\\&|GALEN|{}|ANALYZER|LAB|{ts}||ORM^O01|{}|P|2.5.1\r",
+        st.config.lab_name.replace('|', " "),
+        order.accession
+    );
+    if let Some(p) = patient {
+        out.push_str(&format!(
+            "PID|1||{}||{}||{}|{}\r",
+            p.mrn,
+            p.name.replace(' ', "^"),
+            p.dob.replace('-', ""),
+            p.sex
+        ));
+    }
+    out.push_str(&format!("ORC|NW|{}|||||{}^^^^{ts}\r", order.accession, order.priority));
+    for (i, code) in order.test_codes.iter().enumerate() {
+        if let Some(t) = st.test(code) {
+            out.push_str(&format!(
+                "OBR|{}||{}|{}^{}^LN\r",
+                i + 1,
+                order.accession,
+                if t.loinc.is_empty() { t.code.as_str() } else { t.loinc.as_str() },
+                t.name
+            ));
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod worklist_tests {
+    use super::*;
+
+    #[test]
+    fn bidirectional_worklist() {
+        let mut st = State::new_seeded();
+        let p = st.add_patient("a", "P", "1990-01-01", "F", "", "", "", "");
+        let d = st.add_doctor("a", "D", "1", "", "", "");
+        let oid = st
+            .add_order("a", p, d, vec!["GLU".into(), "K".into()], "STAT", "")
+            .unwrap();
+        let acc = st.order(oid).unwrap().accession.clone();
+        // Analyzer asks for this accession.
+        let query = format!("H|\\^&|||cobas|||||LIS||P|1\rQ|1|^{acc}||ALL\rL|1|N\r");
+        assert_eq!(astm_query_accession(&query).as_deref(), Some(acc.as_str()));
+        let worklist = build_astm_worklist(&st, Some(&acc));
+        let text = unframe_astm(&worklist).unwrap();
+        assert!(text.contains(&acc), "{text}");
+        assert!(text.contains("^^^GLUC"), "{text}");
+        assert!(text.contains("^^^K+"), "{text}");
+        // Once validated, tests leave the worklist.
+        let rid = st
+            .record_result("an", &acc, "GLU", "5.0", "mmol/L", "cobas", "ASTM", "")
+            .unwrap();
+        st.validate_result("sci", "scientist", rid).unwrap();
+        let text2 = unframe_astm(&build_astm_worklist(&st, Some(&acc))).unwrap();
+        assert!(!text2.contains("GLUC"), "{text2}");
+        assert!(text2.contains("K+"), "{text2}");
+        // HL7 ORM outbound.
+        let orm = build_hl7_orm(&st, oid).unwrap();
+        assert!(orm.contains("ORM^O01"));
+        assert!(orm.contains("1558-6"));
     }
 }

@@ -503,3 +503,271 @@ mod tests {
         assert!(html.contains("SGD"));
     }
 }
+
+// ------------------------------------------------------------ exports
+
+fn csv_cell(s: &str) -> String {
+    if s.contains([',', '"', '\n']) {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s.to_string()
+    }
+}
+fn csv_row(cells: &[String]) -> String {
+    cells.iter().map(|c| csv_cell(c)).collect::<Vec<_>>().join(",") + "\n"
+}
+
+pub fn export_csv(st: &State, kind: &str) -> Result<String, String> {
+    let mut out = String::new();
+    match kind {
+        "patients" => {
+            out.push_str("mrn,name,dob,sex,phone,email,address,national_id\n");
+            for p in &st.patients {
+                out.push_str(&csv_row(&[
+                    p.mrn.clone(), p.name.clone(), p.dob.clone(), p.sex.clone(),
+                    p.phone.clone(), p.email.clone(), p.address.clone(), p.national_id.clone(),
+                ]));
+            }
+        }
+        "orders" => {
+            out.push_str("accession,patient_mrn,patient,doctor,tests,priority,status,created\n");
+            for o in &st.orders {
+                out.push_str(&csv_row(&[
+                    o.accession.clone(),
+                    st.patient(o.patient_id).map(|p| p.mrn.clone()).unwrap_or_default(),
+                    st.patient(o.patient_id).map(|p| p.name.clone()).unwrap_or_default(),
+                    st.doctor(o.doctor_id).map(|d| d.name.clone()).unwrap_or_default(),
+                    o.test_codes.join(" "),
+                    o.priority.clone(),
+                    o.status.label().into(),
+                    fmt_datetime(o.created),
+                ]));
+            }
+        }
+        "results" => {
+            out.push_str("accession,patient,test,value,unit,flag,status,analyzer,source,received,validated_by\n");
+            for r in &st.results {
+                let patient = st
+                    .order(r.order_id)
+                    .and_then(|o| st.patient(o.patient_id))
+                    .map(|p| p.name.clone())
+                    .unwrap_or_default();
+                out.push_str(&csv_row(&[
+                    r.accession.clone(),
+                    patient,
+                    r.test_code.clone(),
+                    r.value.map(|v| v.to_string()).unwrap_or_else(|| r.text_value.clone()),
+                    r.unit.clone(),
+                    r.flag.clone(),
+                    r.status.label().into(),
+                    r.analyzer.clone(),
+                    r.source.clone(),
+                    fmt_datetime(r.received),
+                    r.validated_by.clone(),
+                ]));
+            }
+        }
+        "invoices" => {
+            out.push_str("number,patient,payer,market,currency,subtotal,tax,total,paid,balance,status,created\n");
+            for i in &st.invoices {
+                out.push_str(&csv_row(&[
+                    i.number.clone(),
+                    st.patient(i.patient_id).map(|p| p.name.clone()).unwrap_or_default(),
+                    i.payer.clone(),
+                    i.market.clone(),
+                    i.currency.clone(),
+                    format!("{:.2}", i.subtotal_cents as f64 / 100.0),
+                    format!("{:.2}", i.tax_cents as f64 / 100.0),
+                    format!("{:.2}", i.total_cents as f64 / 100.0),
+                    format!("{:.2}", i.paid_cents as f64 / 100.0),
+                    format!("{:.2}", (i.total_cents - i.paid_cents) as f64 / 100.0),
+                    i.status.clone(),
+                    fmt_date(i.created),
+                ]));
+            }
+        }
+        "audit" => {
+            out.push_str("seq,time,actor,action,detail,hash\n");
+            for a in &st.audit {
+                out.push_str(&csv_row(&[
+                    a.seq.to_string(),
+                    fmt_datetime(a.ts),
+                    a.actor.clone(),
+                    a.action.clone(),
+                    a.detail.clone(),
+                    a.hash.clone(),
+                ]));
+            }
+        }
+        "specimens" => {
+            out.push_str("accession,specimen_type,container,status,location,collected_by,received_by,rejection_reason\n");
+            for s in &st.full.specimens {
+                out.push_str(&csv_row(&[
+                    s.accession.clone(),
+                    s.specimen_type.clone(),
+                    s.container.clone(),
+                    s.status.clone(),
+                    s.location.clone(),
+                    s.collected_by.clone(),
+                    s.received_by.clone(),
+                    s.rejection_reason.clone(),
+                ]));
+            }
+        }
+        _ => return Err(format!("unknown export {kind}")),
+    }
+    Ok(out)
+}
+
+/// Payer claim export per market pack. US produces an 837P-style segment
+/// file for the lab's clearinghouse to map; AU/SG/EU produce claim CSVs
+/// with the market billing codes. Galen does not submit claims itself and
+/// does not certify payer compliance — the lab verifies before submission.
+pub fn claim_export(st: &State) -> String {
+    let market = st.config.market;
+    let mut out = String::new();
+    match market {
+        Market::Us => {
+            out.push_str("ISA*00*          *00*          *ZZ*GALEN          *ZZ*CLEARINGHOUSE   *260102*0900*^*00501*000000001*0*P*:~\n");
+            out.push_str("GS*HC*GALEN*CLEARINGHOUSE*20260102*0900*1*X*005010X222A1~\n");
+            out.push_str("ST*837*0001*005010X222A1~\n");
+            for inv in st.invoices.iter().filter(|i| i.status != "Void") {
+                let patient = st.patient(inv.patient_id);
+                let order = st.order(inv.order_id);
+                let doctor = order.and_then(|o| st.doctor(o.doctor_id));
+                out.push_str(&format!(
+                    "CLM*{}*{:.2}***11:B:1*Y*A*Y*I~\n",
+                    inv.number,
+                    inv.total_cents as f64 / 100.0
+                ));
+                out.push_str(&format!(
+                    "NM1*QC*1*{}****MI*{}~\n",
+                    patient.map(|p| p.name.replace(' ', "*")).unwrap_or_default(),
+                    patient.map(|p| p.national_id.clone()).unwrap_or_default()
+                ));
+                if let Some(d) = doctor {
+                    out.push_str(&format!("NM1*DN*2*{}*****XX*{}~\n", d.name, d.provider_no));
+                }
+                for (n, line) in inv.lines.iter().enumerate() {
+                    out.push_str(&format!(
+                        "LX*{}~\nSV1*HC:{}*{:.2}*UN*1***1~\n",
+                        n + 1,
+                        if line.billing_code.is_empty() { line.test_code.as_str() } else { line.billing_code.as_str() },
+                        line.price_cents as f64 / 100.0
+                    ));
+                }
+            }
+            out.push_str("SE*999*0001~\nGE*1*1~\nIEA*1*000000001~\n");
+        }
+        _ => {
+            out.push_str(&format!(
+                "# Galen claim export market={} billing_code={} tax={}\n",
+                market.code(),
+                market.billing_code_label(),
+                market.tax_name()
+            ));
+            out.push_str("invoice,accession,patient,patient_id,doctor,doctor_id,test,billing_code,amount,currency,payer\n");
+            for inv in st.invoices.iter().filter(|i| i.status != "Void") {
+                let patient = st.patient(inv.patient_id);
+                let order = st.order(inv.order_id);
+                let doctor = order.and_then(|o| st.doctor(o.doctor_id));
+                for line in &inv.lines {
+                    out.push_str(&csv_row(&[
+                        inv.number.clone(),
+                        order.map(|o| o.accession.clone()).unwrap_or_default(),
+                        patient.map(|p| p.name.clone()).unwrap_or_default(),
+                        patient.map(|p| p.national_id.clone()).unwrap_or_default(),
+                        doctor.map(|d| d.name.clone()).unwrap_or_default(),
+                        doctor.map(|d| d.provider_no.clone()).unwrap_or_default(),
+                        line.test_code.clone(),
+                        line.billing_code.clone(),
+                        format!("{:.2}", line.price_cents as f64 / 100.0),
+                        inv.currency.clone(),
+                        inv.payer.clone(),
+                    ]));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Histopathology / microbiology / cytology case report.
+pub fn case_report_html(st: &State, case_id: i64) -> Result<String, String> {
+    let case = st
+        .full
+        .cases
+        .iter()
+        .find(|c| c.id == case_id)
+        .ok_or("unknown case")?
+        .clone();
+    let patient = st.patient(case.patient_id).cloned();
+    let doctor = st.doctor(case.doctor_id).cloned();
+    let section = |title: &str, body: &str| -> String {
+        if body.trim().is_empty() {
+            String::new()
+        } else {
+            format!("<h2>{title}</h2><p>{}</p>", esc(body).replace('\n', "<br>"))
+        }
+    };
+    Ok(format!(
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>{} {}</title>\
+         <style>{DOC_CSS}</style></head><body>{}\
+         <h2>{} Report</h2>\
+         <div class=\"meta\">Patient: <strong>{}</strong> ({}) DOB {}<br>\
+         Requesting doctor: {}<br>Accession: <strong>{}</strong> Status: {}<br>\
+         Specimen: {}<br>Clinical history: {}</div>\
+         {}{}{}{}{}\
+         <div class=\"foot\">Reported by: {} {}<br>\
+         This report was authored and validated by a qualified professional. \
+         Galen is workflow software and does not diagnose or interpret.<br>\
+         {} accreditation. Generated by Galen (free pathology LIS).</div>\
+         <p class=\"noprint\"><button onclick=\"window.print()\">Print / save PDF</button></p>\
+         </body></html>",
+        esc(&case.discipline),
+        esc(&case.accession),
+        lab_header(st),
+        esc(&case.discipline),
+        esc(patient.as_ref().map(|p| p.name.as_str()).unwrap_or("")),
+        esc(patient.as_ref().map(|p| p.mrn.as_str()).unwrap_or("")),
+        esc(patient.as_ref().map(|p| p.dob.as_str()).unwrap_or("")),
+        esc(doctor.as_ref().map(|d| d.name.as_str()).unwrap_or("")),
+        esc(&case.accession),
+        esc(&case.status),
+        esc(&case.specimen_description),
+        esc(&case.clinical_history),
+        section("Macroscopic", &case.macroscopic),
+        section("Microscopic", &case.microscopic),
+        section("Culture", &case.culture),
+        section("Sensitivity", &case.sensitivity),
+        section("Report", &case.report_text),
+        esc(&case.reported_by),
+        if case.reported_at > 0 { fmt_datetime(case.reported_at) } else { String::new() },
+        st.config.market.accreditation(),
+    ))
+}
+
+#[cfg(test)]
+mod export_tests {
+    use super::*;
+
+    #[test]
+    fn exports_and_claims() {
+        let mut st = State::new_seeded();
+        let p = st.add_patient("a", "P, Test", "1990-01-01", "F", "", "", "", "ID1");
+        let d = st.add_doctor("a", "D", "NPI1", "", "", "");
+        let oid = st.add_order("a", p, d, vec!["GLU".into()], "Routine", "").unwrap();
+        st.create_invoice("a", oid, "Insurer").unwrap();
+        assert!(export_csv(&st, "patients").unwrap().contains("\"P, Test\""));
+        assert!(export_csv(&st, "specimens").unwrap().contains("Serum"));
+        // SG claim CSV
+        assert!(claim_export(&st).contains("market=SG"));
+        // US 837P-style
+        st.config.market = Market::Us;
+        // recreate invoice under US pack
+        st.invoices.clear();
+        st.create_invoice("a", oid, "Insurer").unwrap();
+        let claim = claim_export(&st);
+        assert!(claim.contains("SV1*HC:82947"), "{claim}");
+    }
+}

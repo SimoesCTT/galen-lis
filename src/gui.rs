@@ -79,6 +79,22 @@ pub fn serve_analyzer(app: Shared, addr: &str) -> Result<(), String> {
                     }
                     let raw = String::from_utf8_lossy(&buf).to_string();
                     let is_hl7 = raw.trim_start_matches('\u{000b}').starts_with("MSH");
+                    // Bidirectional: analyzer host query -> worklist response.
+                    if let Some(acc) = analyzer::astm_query_accession(&raw) {
+                        let worklist = {
+                            let mut app = app.lock().unwrap();
+                            let wl = analyzer::build_astm_worklist(
+                                &app.state,
+                                if acc.is_empty() { None } else { Some(acc.as_str()) },
+                            );
+                            app.state.log_message("Outbound", "ASTM", "worklist response to host query", &wl);
+                            app.save();
+                            wl
+                        };
+                        println!("galen analyzer: worklist sent for query {acc:?}");
+                        let _ = s.write_all(worklist.as_bytes());
+                        return;
+                    }
                     let report = {
                         let mut app = app.lock().unwrap();
                         let r = analyzer::ingest_raw(&mut app.state, "analyzer-tcp", &raw);
@@ -338,7 +354,7 @@ fn page(st: &State, user: &str, title: &str, body: &str) -> String {
          <div class=\"sub\">{} &nbsp;|&nbsp; {} &nbsp;|&nbsp; <a style=\"color:#c9a227\" href=\"/logout\">Log out</a></div></header>\
          <nav><a href=\"/\">Dashboard</a><a href=\"/orders\">Orders</a><a href=\"/patients\">Patients</a>\
          <a href=\"/doctors\">Doctors</a><a href=\"/analyzer\">Analyzer interface</a><a href=\"/billing\">Billing</a>\
-         <a href=\"/qc\">QC</a><a href=\"/catalogue\">Test catalogue</a><a href=\"/outbox\">Outbox</a>\
+         <a href=\"/specimens\">Specimens</a><a href=\"/cases\">Histo/Micro</a><a href=\"/qc\">QC</a><a href=\"/instruments\">Instruments</a><a href=\"/inventory\">Inventory</a><a href=\"/exports\">Exports</a><a href=\"/catalogue\">Test catalogue</a><a href=\"/outbox\">Outbox</a>\
          <a href=\"/audit\">Audit</a><a href=\"/settings\">Settings</a></nav>\
          <main>{body}</main></body></html>",
         report::esc(title),
@@ -459,7 +475,7 @@ fn route(app: &Shared, req: &Request) -> Response {
                      <div class=\"card\"><div class=\"stat\">{}</div><div class=\"statlabel\">Orders</div></div>\
                      <div class=\"card\"><div class=\"stat\">{pending}</div><div class=\"statlabel\">Results awaiting validation ({held} held)</div></div>\
                      <div class=\"card\"><div class=\"stat\">{}</div><div class=\"statlabel\">Patients</div></div>\
-                     <div class=\"card\"><div class=\"stat\">{}</div><div class=\"statlabel\">Outstanding billing</div></div></div>\
+                     <div class=\"card\"><div class=\"stat\">{}</div><div class=\"statlabel\">Outstanding billing</div></div></div>{}\
                      <div class=\"card\"><h2>Recent orders</h2><table><tr><th>Accession</th><th>Patient</th><th>Tests</th><th>Priority</th><th>Status</th></tr>{recent}</table>\
                      <p><a class=\"btn gold\" href=\"/orders\">New order</a> <a class=\"btn\" href=\"/analyzer\">Analyzer interface</a></p></div>\
                      <div class=\"card\"><small>Galen is free workflow and integration software. It does not diagnose or interpret, \
@@ -470,6 +486,21 @@ fn route(app: &Shared, req: &Request) -> Response {
                     st.orders.len(),
                     st.patients.len(),
                     money(unpaid, currency),
+                    {
+                        let mut alerts = String::new();
+                        let pending_calls = st.full.critical_calls.iter().filter(|c| c.status == "Pending").count();
+                        if pending_calls > 0 {
+                            alerts.push_str(&format!("<div class=\"err\"><strong>{pending_calls} critical result(s) awaiting call to doctor</strong> — see <a href=\"/critical\">critical call log</a>.</div>"));
+                        }
+                        for a in st.reagent_alerts() {
+                            alerts.push_str(&format!("<div class=\"err\">{}</div>", report::esc(&a)));
+                        }
+                        let overdue = st.orders.iter().filter(|o| o.status != OrderStatus::Reported && o.status != OrderStatus::Cancelled && now_unix() - o.created > 86400).count();
+                        if overdue > 0 {
+                            alerts.push_str(&format!("<div class=\"err\">{overdue} order(s) open more than 24 hours.</div>"));
+                        }
+                        alerts
+                    },
                     st.config.market.code(),
                     st.config.market.accreditation(),
                     st.config.market.billing_code_label(),
@@ -483,7 +514,7 @@ fn route(app: &Shared, req: &Request) -> Response {
                 rows.push_str(&format!(
                     "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
                     report::esc(&p.mrn),
-                    report::esc(&p.name),
+                    format!("<a href=\"/patient?id={}\">{}</a>", p.id, report::esc(&p.name)),
                     report::esc(&p.dob),
                     report::esc(&p.sex),
                     report::esc(&p.email),
@@ -600,11 +631,13 @@ fn route(app: &Shared, req: &Request) -> Response {
                  <a href=\"/patients\">register new</a>\
                  <label>Requesting doctor</label><select name=\"doctor_id\"><option value=\"0\">— none —</option>{doctor_opts}</select>\
                  <label>Priority</label><select name=\"priority\"><option>Routine</option><option>Urgent</option><option>STAT</option></select>\
+                 <label>Panels</label><div class=\"checks\">{}</div>\
                  <label>Tests</label><div class=\"checks\">{checks}</div>\
                  <label>Clinical notes</label><input name=\"notes\" size=\"60\"><br>\
                  <button>Create order + accession barcode</button></form></div>\
                  <div class=\"card\"><h2>Orders ({})</h2><table><tr><th>Accession</th><th>Patient</th><th>Doctor</th><th>Tests</th><th>Date</th><th>Status</th></tr>{rows}</table></div>",
                 flash(req),
+                st.full.panels.iter().map(|pn| format!("<label><input type=\"checkbox\" name=\"tests\" value=\"{}\"> <strong>{}</strong> {}</label>", report::esc(&pn.code), report::esc(&pn.code), report::esc(&pn.name))).collect::<String>(),
                 st.orders.len()
             )))
         }
@@ -665,8 +698,20 @@ fn route(app: &Shared, req: &Request) -> Response {
                                      <button class=\"small\">Validate</button></form>",
                                     r.id
                                 )
+                            } else if r.status == ResultStatus::Amended {
+                                "<small>superseded</small>".to_string()
                             } else {
-                                format!("<small>{} {}</small>", report::esc(&r.validated_by), fmt_date(r.validated_at))
+                                format!(
+                                    "<small>{} {}</small><br><form method=\"post\" action=\"/amend\" style=\"display:inline\">\
+                                     <input type=\"hidden\" name=\"result_id\" value=\"{}\">\
+                                     <input type=\"hidden\" name=\"order_id\" value=\"{id}\">\
+                                     <input name=\"new_value\" placeholder=\"corrected\" size=\"8\">\
+                                     <input name=\"reason\" placeholder=\"reason (required)\" size=\"14\">\
+                                     <button class=\"small\">Amend</button></form>",
+                                    report::esc(&r.validated_by),
+                                    fmt_date(r.validated_at),
+                                    r.id
+                                )
                             };
                             rows.push_str(&format!(
                                 "<tr><td>{} {}</td><td><strong>{value}</strong> {}</td>\
@@ -696,7 +741,7 @@ fn route(app: &Shared, req: &Request) -> Response {
                          <p><a class=\"btn\" href=\"/label?id={id}\" target=\"_blank\">Print barcode label</a> \
                          <a class=\"btn\" href=\"/report?id={id}&amp;audience=Patient\" target=\"_blank\">Patient report</a> \
                          <a class=\"btn\" href=\"/report?id={id}&amp;audience=Doctor\" target=\"_blank\">Doctor report</a> \
-                         <a class=\"btn\" href=\"/hl7?id={id}\">HL7 ORU</a> \
+                         <a class=\"btn\" href=\"/hl7?id={id}\">HL7 ORU</a> <a class=\"btn\" href=\"/orm?id={id}\">HL7 ORM order</a> \
                          <a class=\"btn\" href=\"/fhir?id={id}\">FHIR JSON</a></p>\
                          <form method=\"post\" action=\"/simulate\" style=\"display:inline\">\
                          <input type=\"hidden\" name=\"order_id\" value=\"{id}\">\
@@ -953,6 +998,9 @@ fn route(app: &Shared, req: &Request) -> Response {
             }
         }
         ("POST", "/payment") => {
+            if role == "scientist" {
+                redirect_err("/billing", "Payments are recorded by reception or admin.")
+            } else {
             let amount: f64 = get("amount").parse().unwrap_or(0.0);
             match st.record_payment(&user, geti("invoice_id"), (amount * 100.0).round() as i64) {
                 Ok(()) => {
@@ -960,6 +1008,7 @@ fn route(app: &Shared, req: &Request) -> Response {
                     redirect_msg("/billing", "Payment recorded.")
                 }
                 Err(e) => redirect_err("/billing", &e),
+            }
             }
         }
         ("GET", "/qc") => {
@@ -998,6 +1047,9 @@ fn route(app: &Shared, req: &Request) -> Response {
             )))
         }
         ("POST", "/qc") => {
+            if role == "reception" {
+                redirect_err("/qc", "QC is recorded by a scientist or admin.")
+            } else {
             let parse = |k: &str| get(k).parse::<f64>().unwrap_or(0.0);
             match st.record_qc(
                 &user,
@@ -1013,6 +1065,7 @@ fn route(app: &Shared, req: &Request) -> Response {
                     redirect_msg("/qc", "QC recorded.")
                 }
                 Err(e) => redirect_err("/qc", &e),
+            }
             }
         }
         ("GET", "/catalogue") => {
@@ -1255,6 +1308,389 @@ fn route(app: &Shared, req: &Request) -> Response {
                 save_state(st, &db_path);
                 redirect_msg("/settings", "User saved.")
             }
+        }
+        ("GET", "/specimens") => {
+            let mut rows = String::new();
+            for sp in st.full.specimens.iter().rev().take(200) {
+                rows.push_str(&format!(
+                    "<tr><td><a href=\"/order?id={}\">{}</a></td><td>{}</td><td>{}</td><td><strong>{}</strong></td><td>{}</td><td>{}</td>\
+                     <td><form method=\"post\" action=\"/specimen-action\" style=\"display:inline\">\
+                     <input type=\"hidden\" name=\"specimen_id\" value=\"{}\">\
+                     <select name=\"action\"><option value=\"receive\">Receive</option><option value=\"inlab\">In laboratory</option>\
+                     <option value=\"store\">Store</option><option value=\"reject\">Reject</option><option value=\"dispose\">Dispose</option></select>\
+                     <input name=\"detail\" placeholder=\"location / rejection reason\" size=\"18\">\
+                     <button class=\"small\">Apply</button></form> \
+                     <form method=\"post\" action=\"/aliquot\" style=\"display:inline\">\
+                     <input type=\"hidden\" name=\"specimen_id\" value=\"{}\">\
+                     <input name=\"location\" placeholder=\"aliquot location\" size=\"14\">\
+                     <button class=\"small\">Aliquot</button></form></td></tr>",
+                    sp.order_id,
+                    report::esc(&sp.accession),
+                    report::esc(&sp.specimen_type),
+                    report::esc(&sp.container),
+                    report::esc(&sp.status),
+                    report::esc(&sp.location),
+                    if sp.parent_id > 0 { "aliquot" } else { "primary" },
+                    sp.id,
+                    sp.id
+                ));
+            }
+            Response::html(page(st, &user, "Specimens", &format!(
+                "{}<div class=\"card\"><h2>Specimens &amp; chain of custody ({})</h2>\
+                 <p><small>One specimen per specimen type is created with every order. Receive, store, reject \
+                 (reason required), aliquot and dispose with a full audit trail.</small></p>\
+                 <table><tr><th>Accession</th><th>Type</th><th>Container</th><th>Status</th><th>Location</th><th></th><th>Action</th></tr>{rows}</table></div>",
+                flash(req),
+                st.full.specimens.len()
+            )))
+        }
+        ("POST", "/specimen-action") => {
+            match st.specimen_action(&user, geti("specimen_id"), &get("action"), &get("detail")) {
+                Ok(()) => { save_state(st, &db_path); redirect_msg("/specimens", "Specimen updated.") }
+                Err(e) => redirect_err("/specimens", &e),
+            }
+        }
+        ("POST", "/aliquot") => {
+            match st.aliquot(&user, geti("specimen_id"), &get("location")) {
+                Ok(_) => { save_state(st, &db_path); redirect_msg("/specimens", "Aliquot created.") }
+                Err(e) => redirect_err("/specimens", &e),
+            }
+        }
+        ("GET", "/patient") => {
+            let id: i64 = req.query.get("id").and_then(|v| v.parse().ok()).unwrap_or(0);
+            match st.patient(id).cloned() {
+                None => Response::html(page(st, &user, "Patient", "<div class=\"card\">Unknown patient.</div>")),
+                Some(p) => {
+                    let mut rows = String::new();
+                    for r in st.results.iter().filter(|r| {
+                        st.order(r.order_id).map(|o| o.patient_id == id).unwrap_or(false)
+                            && matches!(r.status, ResultStatus::Validated | ResultStatus::Reported)
+                    }) {
+                        rows.push_str(&format!(
+                            "<tr><td>{}</td><td>{}</td><td>{}</td><td><strong>{}</strong> {}</td><td class=\"flag\">{}</td><td>{}</td></tr>",
+                            fmt_date(r.received),
+                            report::esc(&r.accession),
+                            report::esc(&r.test_code),
+                            r.value.map(|v| v.to_string()).unwrap_or_else(|| report::esc(&r.text_value)),
+                            report::esc(&r.unit),
+                            report::esc(&r.flag),
+                            report::esc(&r.validated_by)
+                        ));
+                    }
+                    let mut order_rows = String::new();
+                    for o in st.orders.iter().filter(|o| o.patient_id == id).rev() {
+                        order_rows.push_str(&format!(
+                            "<tr><td><a href=\"/order?id={}\">{}</a></td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                            o.id, report::esc(&o.accession), report::esc(&o.test_codes.join(", ")),
+                            fmt_date(o.created), o.status.label()
+                        ));
+                    }
+                    Response::html(page(st, &user, "Patient", &format!(
+                        "{}<div class=\"card\"><h2>{} ({})</h2><p>DOB {} &nbsp; {} &nbsp; {} &nbsp; {}</p></div>\
+                         <div class=\"card\"><h2>Cumulative validated results</h2>\
+                         <table><tr><th>Date</th><th>Accession</th><th>Test</th><th>Result</th><th>Flag</th><th>Validated by</th></tr>{rows}</table></div>\
+                         <div class=\"card\"><h2>Orders</h2><table><tr><th>Accession</th><th>Tests</th><th>Date</th><th>Status</th></tr>{order_rows}</table></div>",
+                        flash(req), report::esc(&p.name), report::esc(&p.mrn), report::esc(&p.dob),
+                        report::esc(&p.sex), report::esc(&p.email), report::esc(&p.phone)
+                    )))
+                }
+            }
+        }
+        ("GET", "/cases") => {
+            let patient_opts: String = st.patients.iter().map(|p| format!("<option value=\"{}\">{} ({})</option>", p.id, report::esc(&p.name), report::esc(&p.mrn))).collect();
+            let doctor_opts: String = st.doctors.iter().map(|d| format!("<option value=\"{}\">{}</option>", d.id, report::esc(&d.name))).collect();
+            let mut rows = String::new();
+            for c in st.full.cases.iter().rev() {
+                rows.push_str(&format!(
+                    "<tr><td><a href=\"/case?id={}\">{}</a></td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                    c.id, report::esc(&c.accession), report::esc(&c.discipline),
+                    report::esc(st.patient(c.patient_id).map(|p| p.name.as_str()).unwrap_or("")),
+                    report::esc(&c.specimen_description), report::esc(&c.status)
+                ));
+            }
+            Response::html(page(st, &user, "Cases", &format!(
+                "{}<div class=\"card\"><h2>New histopathology / microbiology / cytology case</h2>\
+                 <form method=\"post\" action=\"/cases\">\
+                 <label>Patient</label><select name=\"patient_id\">{patient_opts}</select>\
+                 <label>Doctor</label><select name=\"doctor_id\"><option value=\"0\">— none —</option>{doctor_opts}</select>\
+                 <label>Discipline</label><select name=\"discipline\"><option>Histopathology</option><option>Microbiology</option><option>Cytology</option></select>\
+                 <label>Specimen description</label><input name=\"specimen\" size=\"50\" required>\
+                 <label>Clinical history</label><input name=\"history\" size=\"50\"><br>\
+                 <button>Create case</button></form></div>\
+                 <div class=\"card\"><h2>Cases ({})</h2><table><tr><th>Accession</th><th>Discipline</th><th>Patient</th><th>Specimen</th><th>Status</th></tr>{rows}</table></div>",
+                flash(req), st.full.cases.len()
+            )))
+        }
+        ("POST", "/cases") => {
+            match st.add_case(&user, geti("patient_id"), geti("doctor_id"), &get("discipline"), &get("specimen"), &get("history")) {
+                Ok(id) => { save_state(st, &db_path); redirect_msg(&format!("/case?id={id}"), "Case created.") }
+                Err(e) => redirect_err("/cases", &e),
+            }
+        }
+        ("GET", "/case") => {
+            let id: i64 = req.query.get("id").and_then(|v| v.parse().ok()).unwrap_or(0);
+            match st.full.cases.iter().find(|c| c.id == id).cloned() {
+                None => Response::html(page(st, &user, "Case", "<div class=\"card\">Unknown case.</div>")),
+                Some(c) => Response::html(page(st, &user, "Case", &format!(
+                    "{}<div class=\"card\"><h2>{} — {}</h2>\
+                     <p>Patient: <strong>{}</strong> &nbsp; Specimen: {} &nbsp; Status: <strong>{}</strong></p>\
+                     <p><a class=\"btn\" href=\"/case-report?id={id}\" target=\"_blank\">Printable report</a></p>\
+                     <form method=\"post\" action=\"/case-update\">\
+                     <input type=\"hidden\" name=\"case_id\" value=\"{id}\">\
+                     <label>Macroscopic</label><textarea name=\"macroscopic\" rows=\"3\">{}</textarea>\
+                     <label>Microscopic</label><textarea name=\"microscopic\" rows=\"3\">{}</textarea>\
+                     <label>Culture</label><textarea name=\"culture\" rows=\"2\">{}</textarea>\
+                     <label>Sensitivity</label><textarea name=\"sensitivity\" rows=\"2\">{}</textarea>\
+                     <label>Report (authored by qualified professional)</label><textarea name=\"report_text\" rows=\"4\">{}</textarea>\
+                     <button name=\"report\" value=\"0\">Save draft</button> \
+                     <button class=\"gold\" name=\"report\" value=\"1\">Report case</button></form></div>",
+                    flash(req), report::esc(&c.accession), report::esc(&c.discipline),
+                    report::esc(st.patient(c.patient_id).map(|p| p.name.as_str()).unwrap_or("")),
+                    report::esc(&c.specimen_description), report::esc(&c.status),
+                    report::esc(&c.macroscopic), report::esc(&c.microscopic),
+                    report::esc(&c.culture), report::esc(&c.sensitivity), report::esc(&c.report_text)
+                ))),
+            }
+        }
+        ("POST", "/case-update") => {
+            match st.update_case(&user, &role, geti("case_id"), &get("macroscopic"), &get("microscopic"), &get("culture"), &get("sensitivity"), &get("report_text"), get("report") == "1") {
+                Ok(()) => { save_state(st, &db_path); redirect_msg(&format!("/case?id={}", geti("case_id")), "Case saved.") }
+                Err(e) => redirect_err(&format!("/case?id={}", geti("case_id")), &e),
+            }
+        }
+        ("GET", "/case-report") => {
+            let id: i64 = req.query.get("id").and_then(|v| v.parse().ok()).unwrap_or(0);
+            match report::case_report_html(st, id) {
+                Ok(html) => Response::html(html),
+                Err(e) => Response::html(page(st, &user, "Case report", &report::esc(&e))),
+            }
+        }
+        ("GET", "/instruments") => {
+            let mut rows = String::new();
+            for i in &st.full.instruments {
+                rows.push_str(&format!(
+                    "<tr><td>{}</td><td>{} {}</td><td>{}</td><td>{}</td><td>{}:{}</td><td>{}</td><td>{}</td></tr>",
+                    report::esc(&i.name), report::esc(&i.vendor), report::esc(&i.model),
+                    report::esc(&i.discipline), report::esc(&i.protocol),
+                    report::esc(&i.host), i.port, report::esc(&i.status),
+                    if i.last_seen > 0 { fmt_datetime(i.last_seen) } else { "—".into() }
+                ));
+            }
+            let mut msg_rows = String::new();
+            for m in st.full.messages.iter().rev().take(50) {
+                msg_rows.push_str(&format!(
+                    "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                    fmt_datetime(m.ts), report::esc(&m.direction), report::esc(&m.protocol), report::esc(&m.summary)
+                ));
+            }
+            Response::html(page(st, &user, "Instruments", &format!(
+                "{}<div class=\"card\"><h2>Instruments</h2>\
+                 <table><tr><th>Name</th><th>Vendor / model</th><th>Discipline</th><th>Protocol</th><th>Host</th><th>Status</th><th>Last message</th></tr>{rows}</table>\
+                 <h3>Add / update instrument</h3><form method=\"post\" action=\"/instruments\">\
+                 <input name=\"name\" placeholder=\"Name\" required> <input name=\"vendor\" placeholder=\"Vendor\"> \
+                 <input name=\"model\" placeholder=\"Model\">\
+                 <select name=\"discipline\"><option>Biochemistry</option><option>Haematology</option><option>Immunoassay</option><option>Coagulation</option><option>Urinalysis</option><option>Microbiology</option></select>\
+                 <select name=\"protocol\"><option>ASTM</option><option>HL7</option><option>CSV</option><option>Serial-TCP bridge</option></select>\
+                 <input name=\"host\" placeholder=\"Host/IP\"> <input name=\"port\" placeholder=\"Port\" value=\"2575\" size=\"6\">\
+                 <select name=\"status\"><option>Active</option><option>Maintenance</option><option>Offline</option></select>\
+                 <button>Save instrument</button></form>\
+                 <p><small>Analyzers connect to Galen TCP 2575, or Galen answers their ASTM host query with a \
+                 bidirectional worklist so orders are never re-keyed at the instrument. \
+                 Download pending worklist: <a href=\"/worklist\">ASTM worklist</a>.</small></p></div>\
+                 <div class=\"card\"><h2>Interface message log</h2>\
+                 <table><tr><th>Time</th><th>Direction</th><th>Protocol</th><th>Summary</th></tr>{msg_rows}</table></div>",
+                flash(req)
+            )))
+        }
+        ("POST", "/instruments") => {
+            let name = get("name");
+            let inst = crate::full::Instrument {
+                id: 0,
+                name: name.clone(),
+                vendor: get("vendor"),
+                model: get("model"),
+                discipline: get("discipline"),
+                protocol: get("protocol"),
+                host: get("host"),
+                port: get("port").parse().unwrap_or(2575),
+                status: get("status"),
+                last_seen: 0,
+                notes: String::new(),
+            };
+            match st.full.instruments.iter_mut().find(|i| i.name == name) {
+                Some(existing) => {
+                    let id = existing.id;
+                    let last = existing.last_seen;
+                    *existing = inst;
+                    existing.id = id;
+                    existing.last_seen = last;
+                }
+                None => {
+                    let mut inst = inst;
+                    inst.id = st.id();
+                    st.full.instruments.push(inst);
+                }
+            }
+            st.audit(&user, "instrument.save", &name);
+            save_state(st, &db_path);
+            redirect_msg("/instruments", "Instrument saved.")
+        }
+        ("GET", "/worklist") => {
+            let wl = analyzer::build_astm_worklist(st, None);
+            st.log_message("Outbound", "ASTM", "worklist download", &wl);
+            save_state(st, &db_path);
+            Response::text(wl.replace('\u{0005}', "").replace('\u{0004}', ""), "text/plain; charset=utf-8")
+        }
+        ("GET", "/orm") => {
+            let id: i64 = req.query.get("id").and_then(|v| v.parse().ok()).unwrap_or(0);
+            match analyzer::build_hl7_orm(st, id) {
+                Ok(text) => Response::text(text, "text/plain; charset=utf-8"),
+                Err(e) => Response::text(e, "text/plain"),
+            }
+        }
+        ("GET", "/inventory") => {
+            let mut rows = String::new();
+            for r in &st.full.reagents {
+                rows.push_str(&format!(
+                    "<tr><td>{}</td><td>{}</td><td>{}</td><td>{} {}</td><td>{}</td><td>{}</td></tr>",
+                    report::esc(&r.name), report::esc(&r.lot), report::esc(&r.expiry),
+                    r.quantity, report::esc(&r.unit), report::esc(&r.storage), report::esc(&r.supplier)
+                ));
+            }
+            let mut cal_rows = String::new();
+            for c in st.full.calibrations.iter().rev().take(50) {
+                cal_rows.push_str(&format!(
+                    "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td class=\"{}\">{}</td><td>{}</td><td>{}</td></tr>",
+                    fmt_date(c.performed_at), report::esc(&c.instrument), report::esc(&c.test_code),
+                    report::esc(&c.calibrator_lot),
+                    if c.result == "Pass" { "ok" } else { "held" }, report::esc(&c.result),
+                    report::esc(&c.performed_by), report::esc(&c.due_date)
+                ));
+            }
+            let alerts: String = st.reagent_alerts().iter().map(|a| format!("<div class=\"err\">{}</div>", report::esc(a))).collect();
+            Response::html(page(st, &user, "Inventory", &format!(
+                "{}{alerts}<div class=\"card\"><h2>Reagents &amp; consumables</h2>\
+                 <table><tr><th>Name</th><th>Lot</th><th>Expiry</th><th>Quantity</th><th>Storage</th><th>Supplier</th></tr>{rows}</table>\
+                 <h3>Add reagent lot</h3><form method=\"post\" action=\"/reagents\">\
+                 <input name=\"name\" placeholder=\"Name\" required> <input name=\"lot\" placeholder=\"Lot\" required>\
+                 <input name=\"expiry\" type=\"date\"> <input name=\"quantity\" placeholder=\"Qty\" size=\"6\">\
+                 <input name=\"unit\" placeholder=\"Unit\" size=\"8\"> <input name=\"reorder\" placeholder=\"Reorder at\" size=\"8\">\
+                 <input name=\"storage\" placeholder=\"Storage\"> <input name=\"supplier\" placeholder=\"Supplier\">\
+                 <button>Add lot</button></form></div>\
+                 <div class=\"card\"><h2>Calibration records</h2>\
+                 <table><tr><th>Date</th><th>Instrument</th><th>Test</th><th>Calibrator lot</th><th>Result</th><th>By</th><th>Due</th></tr>{cal_rows}</table>\
+                 <h3>Record calibration</h3><form method=\"post\" action=\"/calibrations\">\
+                 <input name=\"instrument\" placeholder=\"Instrument\" required> <input name=\"code\" placeholder=\"Test code\" required size=\"8\">\
+                 <input name=\"lot\" placeholder=\"Calibrator lot\">\
+                 <select name=\"result\"><option>Pass</option><option>Fail</option></select>\
+                 <input name=\"due\" type=\"date\"> <button>Record</button></form></div>",
+                flash(req)
+            )))
+        }
+        ("POST", "/reagents") => {
+            let id = st.id();
+            st.full.reagents.push(crate::full::Reagent {
+                id,
+                name: get("name"),
+                lot: get("lot"),
+                expiry: get("expiry"),
+                quantity: get("quantity").parse().unwrap_or(0.0),
+                unit: get("unit"),
+                reorder_level: get("reorder").parse().unwrap_or(0.0),
+                storage: get("storage"),
+                supplier: get("supplier"),
+            });
+            st.audit(&user, "reagent.add", &get("name"));
+            save_state(st, &db_path);
+            redirect_msg("/inventory", "Reagent lot added.")
+        }
+        ("POST", "/calibrations") => {
+            let id = st.id();
+            st.full.calibrations.push(crate::full::Calibration {
+                id,
+                instrument: get("instrument"),
+                test_code: get("code"),
+                calibrator_lot: get("lot"),
+                result: get("result"),
+                performed_by: user.clone(),
+                performed_at: now_unix(),
+                due_date: get("due"),
+            });
+            st.audit(&user, "calibration.record", &get("code"));
+            save_state(st, &db_path);
+            redirect_msg("/inventory", "Calibration recorded.")
+        }
+        ("GET", "/critical") => {
+            let mut rows = String::new();
+            for c in st.full.critical_calls.iter().rev() {
+                rows.push_str(&format!(
+                    "<tr><td>{}</td><td>{}</td><td><strong>{}</strong></td><td>{}</td><td class=\"{}\">{}</td>\
+                     <td><form method=\"post\" action=\"/critical-call\" style=\"display:inline\">\
+                     <input type=\"hidden\" name=\"call_id\" value=\"{}\">\
+                     <input name=\"acknowledged_by\" placeholder=\"acknowledged by\" size=\"16\">\
+                     <input name=\"notes\" placeholder=\"notes\" size=\"16\">\
+                     <button class=\"small\">Record call</button></form></td></tr>",
+                    report::esc(&c.accession), report::esc(&c.test_code), report::esc(&c.value),
+                    report::esc(&c.called_to),
+                    if c.status == "Pending" { "held" } else { "ok" }, report::esc(&c.status),
+                    c.id
+                ));
+            }
+            Response::html(page(st, &user, "Critical calls", &format!(
+                "{}<div class=\"card\"><h2>Critical result call log</h2>\
+                 <p><small>Every critical (HH/LL) result enters this log automatically. Record who was called \
+                 and who acknowledged — assessors ask for exactly this.</small></p>\
+                 <table><tr><th>Accession</th><th>Test</th><th>Value</th><th>Call to</th><th>Status</th><th>Record</th></tr>{rows}</table></div>",
+                flash(req)
+            )))
+        }
+        ("POST", "/critical-call") => {
+            let call_id = geti("call_id");
+            if let Some(c) = st.full.critical_calls.iter_mut().find(|c| c.id == call_id) {
+                c.called_by = user.clone();
+                c.called_at = now_unix();
+                c.acknowledged_by = get("acknowledged_by");
+                c.notes = get("notes");
+                c.status = if c.acknowledged_by.is_empty() { "Called".into() } else { "Acknowledged".into() };
+                let acc = c.accession.clone();
+                st.audit(&user, "critical.call", &acc);
+            }
+            save_state(st, &db_path);
+            redirect_msg("/critical", "Critical call recorded.")
+        }
+        ("POST", "/amend") => {
+            let order_id = geti("order_id");
+            match st.amend_result(&user, &role, geti("result_id"), &get("new_value"), &get("reason")) {
+                Ok(_) => { save_state(st, &db_path); redirect_msg(&format!("/order?id={order_id}"), "Result amended; original kept.") }
+                Err(e) => redirect_err(&format!("/order?id={order_id}"), &e),
+            }
+        }
+        ("GET", "/exports") => {
+            Response::html(page(st, &user, "Exports", &format!(
+                "{}<div class=\"card\"><h2>Backup &amp; export</h2>\
+                 <p><a class=\"btn gold\" href=\"/backup\">Download full backup (JSON)</a></p>\
+                 <p>CSV exports: <a href=\"/export?kind=patients\">patients</a> · \
+                 <a href=\"/export?kind=orders\">orders</a> · <a href=\"/export?kind=results\">results</a> · \
+                 <a href=\"/export?kind=invoices\">invoices</a> · <a href=\"/export?kind=specimens\">specimens</a> · \
+                 <a href=\"/export?kind=audit\">audit</a></p>\
+                 <p>Payer claim export ({}): <a href=\"/claims\">download claim file</a></p>\
+                 <p><small>The whole laboratory database is one JSON file. Back it up by copying it; \
+                 restore by replacing it while Galen is stopped. No cloud, no lock-in — your data is yours.</small></p></div>",
+                flash(req), st.config.market.code()
+            )))
+        }
+        ("GET", "/backup") => {
+            Response::text(st.to_json().to_string_pretty(), "application/json")
+        }
+        ("GET", "/export") => {
+            let kind = req.query.get("kind").cloned().unwrap_or_default();
+            match report::export_csv(st, &kind) {
+                Ok(csv) => Response::text(csv, "text/csv; charset=utf-8"),
+                Err(e) => Response::text(e, "text/plain"),
+            }
+        }
+        ("GET", "/claims") => {
+            Response::text(report::claim_export(st), "text/plain; charset=utf-8")
         }
         _ => {
             let mut r = Response::html(page(
