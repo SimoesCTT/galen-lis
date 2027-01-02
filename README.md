@@ -4,6 +4,12 @@
 
 **Completely free. One Rust binary. No cloud, no licence fees, no per-analyzer fees.**
 
+**Website:** <https://simoesctt.github.io/galen-lis/> ·
+**Beta testing path:** <https://simoesctt.github.io/galen-lis/beta.html> —
+download, run the demo, work the checklist, report feedback. Beta is
+evaluation only with synthetic data; never real patient data until your lab
+has validated Galen locally.
+
 Named for Galen of Pergamon, the Greek physician. Galen is a full pathology
 laboratory information system (LIS) for small and independent labs that
 cannot pay enterprise middleware prices:

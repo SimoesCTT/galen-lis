@@ -1,0 +1,65 @@
+name: Beta feedback
+description: You ran Galen in beta — tell us what worked, what broke, and what your lab needs.
+title: "[beta] "
+labels: ["beta-feedback"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for beta testing Galen. **Synthetic demo data only** — never paste real
+        patient data, real results, or screenshots with patient identifiers.
+  - type: dropdown
+    id: lab-type
+    attributes:
+      label: Lab type
+      options:
+        - Independent / private pathology lab
+        - Hospital laboratory
+        - Regional / reference lab
+        - Collection centre network
+        - Courier / specimen transport
+        - Analyzer / HL7 / integration specialist
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: country
+    attributes:
+      label: Country
+      options:
+        - Australia
+        - Singapore
+        - United States
+        - Europe (name the country below)
+        - Other (name it below)
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Galen version and operating system
+      placeholder: "v3.0.0, Windows 11 / macOS / Linux"
+    validations:
+      required: true
+  - type: textarea
+    id: tried
+    attributes:
+      label: What did you try?
+      description: Which workflows — orders, specimens/barcodes, analyzer simulator, QC/critical hold, reports, billing, collection centres, courier handover, a specific department?
+    validations:
+      required: true
+  - type: textarea
+    id: broke
+    attributes:
+      label: What broke or confused you?
+      description: What happened, and what did you expect instead?
+  - type: textarea
+    id: missing
+    attributes:
+      label: What is missing for your lab?
+      description: Workflows, tests, reports, or anything your assessors would ask to see.
+  - type: textarea
+    id: analyzers
+    attributes:
+      label: Your analyzers (if relevant)
+      description: Make, model and protocol (ASTM, HL7, file-drop) for each instrument you would connect.

@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Galen website and beta testing path
+    url: https://simoesctt.github.io/galen-lis/beta.html
+    about: How to download Galen, run the demo, work the beta checklist and report back.
+  - name: Download Galen
+    url: https://github.com/SimoesCTT/galen-lis/releases
+    about: Latest free release for Linux, macOS and Windows.

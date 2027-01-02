@@ -1,0 +1,56 @@
+name: Analyzer model request
+description: Ask for support for a specific analyzer, or report how yours talks to Galen.
+title: "[analyzer] "
+labels: ["analyzer"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        No Galen driver is claimed validated against a physical analyzer until it has been
+        tested on that analyzer. Your report is how a model gets from simulator-tested to
+        lab-commissioned. **Synthetic data only** in any sample messages.
+  - type: input
+    id: model
+    attributes:
+      label: Analyzer make and model
+      placeholder: "e.g. Roche cobas c 503, Sysmex XN-1000, Mindray BC-6800"
+    validations:
+      required: true
+  - type: dropdown
+    id: protocol
+    attributes:
+      label: Protocol
+      options:
+        - ASTM E1381/E1394 (serial or TCP)
+        - HL7 v2 ORU^R01 / ORM^O01 (MLLP)
+        - CSV / file-drop
+        - Not sure
+    validations:
+      required: true
+  - type: dropdown
+    id: country
+    attributes:
+      label: Country
+      options:
+        - Australia
+        - Singapore
+        - United States
+        - Europe (name the country below)
+        - Other (name it below)
+  - type: textarea
+    id: lab
+    attributes:
+      label: Your lab and department
+      description: Lab type, department this analyzer serves, and roughly how many of these instruments you run.
+  - type: textarea
+    id: dialect
+    attributes:
+      label: Dialect details (if known)
+      description: Host-query worklist behaviour, code set, units, any vendor quirks. Paste a synthetic sample message if you have one — no real patient data.
+  - type: checkboxes
+    id: testing
+    attributes:
+      label: Testing
+      options:
+        - label: I can test Galen against this analyzer in a test environment
+        - label: I can provide synthetic sample messages

@@ -1,0 +1,51 @@
+name: Bug report
+description: Something in Galen is broken. Synthetic demo data only — no real patient data.
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Synthetic demo data only** — never paste real patient data or screenshots with
+        patient identifiers.
+  - type: input
+    id: version
+    attributes:
+      label: Galen version and operating system
+      placeholder: "v3.0.0, Windows 11 / macOS / Linux"
+    validations:
+      required: true
+  - type: dropdown
+    id: country
+    attributes:
+      label: Country
+      options:
+        - Australia
+        - Singapore
+        - United States
+        - Europe (name the country below)
+        - Other (name it below)
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: What you clicked/entered, in order, starting from the demo data if possible.
+    validations:
+      required: true
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Lab context (optional)
+      description: Lab type, department, and analyzers involved (make/model/protocol) if interface-related.

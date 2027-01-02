@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Galen beta testing — the path from download to feedback</title>
+<meta name="description" content="How to beta test Galen, the completely free pathology laboratory system: download, run the demo, work the test checklist, report feedback on GitHub. Evaluation only — never real patient data until lab-validated.">
+<link rel="icon" type="image/png" href="assets/galen-logo-512.png">
+<style>
+:root{--teal:#0d4f4a;--teal-dark:#08332f;--gold:#c9a227;--cream:#f4f1ea;--ink:#1c2422;--muted:#5a6a66}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:Georgia,'Times New Roman',serif;color:var(--ink);background:var(--cream);line-height:1.65}
+a{color:var(--teal)}
+.wrap{max-width:900px;margin:0 auto;padding:0 20px}
+header{background:var(--teal-dark);color:var(--cream);padding:14px 0}
+header .wrap{display:flex;align-items:center;gap:14px;flex-wrap:wrap;max-width:1080px}
+header img{width:44px;height:44px;border-radius:10px}
+header .name{font-size:1.5rem;letter-spacing:.35em;font-weight:bold}
+header nav{margin-left:auto;display:flex;gap:20px;flex-wrap:wrap;font-size:.95rem}
+header nav a{color:var(--cream);text-decoration:none}
+header nav a:hover{color:var(--gold)}
+.hero{background:var(--teal);color:var(--cream);padding:44px 0}
+.hero h1{font-size:2.2rem;line-height:1.2;margin-bottom:12px}
+.hero p{color:#e8e2d2;font-size:1.1rem;max-width:720px}
+section{padding:40px 0 8px}
+h2{font-size:1.6rem;color:var(--teal-dark);margin-bottom:10px}
+h2 .n{color:var(--gold)}
+h3{color:var(--teal);margin:20px 0 6px}
+p,li{color:#33413d}
+ul,ol{margin:8px 0 16px 24px}
+li{margin-bottom:7px}
+.btn{display:inline-block;padding:13px 28px;border-radius:8px;text-decoration:none;font-weight:bold;margin:6px 4px 6px 0}
+.btn-gold{background:var(--gold);color:#1c1a08}
+.btn-gold:hover{background:#dcb73a}
+.btn-teal{background:var(--teal);color:var(--cream)}
+.warn{background:#fff8e1;border-left:6px solid var(--gold);padding:18px 22px;border-radius:6px;margin:22px 0;color:#4a3f10}
+.card{background:#fff;border:1px solid #e3ddcc;border-top:4px solid var(--gold);border-radius:10px;padding:22px 26px;margin:18px 0}
+code,pre{background:#ece5d0;border-radius:4px}
+code{padding:2px 7px;font-size:.92em}
+pre{padding:16px 20px;overflow-x:auto;margin:12px 0;font-size:.95rem;line-height:1.5}
+.check li{list-style:none;margin-left:-24px}
+.check li::before{content:"☐ ";color:var(--teal);font-weight:bold}
+footer{background:var(--teal-dark);color:#b9c4ba;padding:32px 0;text-align:center;font-size:.95rem;margin-top:48px}
+footer a{color:var(--gold)}
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <img src="assets/galen-logo-512.png" alt="Galen logo">
+    <span class="name">GALEN</span>
+    <nav>
+      <a href="index.html">Home</a>
+      <a href="index.html#what">What it does</a>
+      <a href="index.html#limits">Honest limits</a>
+      <a href="https://github.com/SimoesCTT/galen-lis/releases">Download</a>
+      <a href="https://github.com/SimoesCTT/galen-lis">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<div class="hero">
+  <div class="wrap">
+    <h1>Galen beta testing path</h1>
+    <p>From download to feedback in five steps. Galen is completely free, improves daily, and is
+    nowhere near finished — beta testers are how it becomes a system real labs can trust.</p>
+  </div>
+</div>
+
+<div class="wrap">
+  <div class="warn"><strong>Read this first — beta safety.</strong> Galen in beta is for
+  <strong>evaluation only</strong>. Do not use it for clinical decisions and do not report patient
+  results from it. Use the built-in synthetic demo data — <strong>never real patient data</strong>
+  — until your laboratory has validated Galen locally: your own reference ranges, prices and
+  billing codes, your own QC material, and parallel testing against your current system. Galen
+  never auto-releases; a qualified professional validates every result.</div>
+
+  <section>
+    <h2>Who the beta is for</h2>
+    <ul>
+      <li><strong>Pathology laboratories</strong> — small, independent and regional labs in
+      Australia, Singapore, the United States and Europe, especially labs paying per-analyzer
+      interface fees or typing results in by hand.</li>
+      <li><strong>Collection centres and courier operators</strong> — appointment, home-collection
+      and specimen-transport workflows need people who run them daily.</li>
+      <li><strong>Analyzer and HL7 people</strong> — anyone who speaks ASTM E1381/E1394 or HL7 v2
+      and can tell us which dialects and message quirks real instruments actually send.</li>
+      <li><strong>Lab managers and quality staff</strong> — what would your assessors
+      (NATA/RCPA, HCSA, CLIA/CAP, ISO 15189) ask to see? That list is our roadmap.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2><span class="n">Step 1 —</span> Download the release</h2>
+    <p>Download the latest Galen release for Linux, macOS or Windows from GitHub. It is one binary:
+    no installer account, no licence key, no cloud sign-up.</p>
+    <p><a class="btn btn-gold" href="https://github.com/SimoesCTT/galen-lis/releases">Download Galen free</a></p>
+  </section>
+
+  <section>
+    <h2><span class="n">Step 2 —</span> Run it with demo data</h2>
+    <p>Start Galen with the synthetic demo database and open the GUI in your browser. The analyzer
+    simulator sends synthetic ASTM/HL7 messages so you can watch results flow in, flag, hold for
+    review and report — with no patient anywhere near it.</p>
+<pre>galen demo  --db galen-demo.json   # synthetic demo data
+galen serve --db galen-demo.json   # GUI + analyzer listener</pre>
+    <p>Open <code>http://127.0.0.1:8080</code> and sign in with the first-login account shown in
+    the README (change the password immediately in Settings, even for a demo). Analyzers and the
+    simulator connect to TCP port <strong>2575</strong>; serial instruments use any serial-to-TCP
+    bridge, or paste/file-drop messages on the Analyzer interface page.</p>
+    <div class="warn"><strong>Demo data only.</strong> Keep beta testing on synthetic data. If you
+    later trial Galen beside your live system, that is a local validation project for your lab —
+    reference ranges, billing codes, QC and parallel runs first, patient reporting only after your
+    own sign-off.</div>
+  </section>
+
+  <section>
+    <h2><span class="n">Step 3 —</span> Work the test checklist</h2>
+    <p>Run through the workflows your lab lives on. Note anything that breaks, confuses, or simply
+    is not how a real lab works — all three are valuable reports.</p>
+    <div class="card">
+      <h3>Orders and specimens</h3>
+      <ul class="check">
+        <li>Create a patient, a referrer and an order with a panel; check it routes and splits by department</li>
+        <li>Print specimen barcode labels; one label per department specimen</li>
+        <li>Move specimens through collected → in transit → received → in lab; reject one with a reason</li>
+        <li>Check aliquots, specimen condition and temperature on arrival</li>
+      </ul>
+      <h3>Analyzer interfacing (simulator)</h3>
+      <ul class="check">
+        <li>Send synthetic results with the analyzer simulator; confirm they land on the right order</li>
+        <li>Check code mapping and unit conversion (for example glucose mg/dL → mmol/L)</li>
+        <li>Trigger a critical (HH/LL) result; confirm it holds for review and enters the call log</li>
+        <li>Confirm nothing auto-releases: a named professional validates before reporting</li>
+        <li>If you have a real analyzer and a test environment: point a worklist query at Galen and tell us the dialect</li>
+      </ul>
+      <h3>QC and validation</h3>
+      <ul class="check">
+        <li>Enter QC results and check the Westgard-style flags (1-2s, 1-3s, 2-2s, R-4s)</li>
+        <li>Run a delta check against a previous result for the same patient</li>
+        <li>Amend a validated result; confirm the original is kept, superseded, with your reason</li>
+      </ul>
+      <h3>Reports and billing</h3>
+      <ul class="check">
+        <li>Print a patient report and a doctor report (Print → PDF); check department grouping</li>
+        <li>Raise an invoice in your market pack (AU / SG / US / EU); check tax and billing codes</li>
+        <li>Export patients, orders, results and invoices to CSV; take a full JSON backup</li>
+      </ul>
+      <h3>Collection centres and couriers</h3>
+      <ul class="check">
+        <li>Book appointments at a centre; try to double-book a full slot; add a walk-in and a home visit</li>
+        <li>Sign in as centre staff and confirm you see only that centre's patients and specimens</li>
+        <li>Create a courier run; scan barcodes at centre → courier → lab reception handovers</li>
+        <li>Seal a transport bag with its manifest; record a temperature excursion; watch the stability countdown</li>
+        <li>Sign in as the courier and confirm you see runs and specimens only, never patient results</li>
+      </ul>
+      <h3>Departments</h3>
+      <ul class="check">
+        <li>Walk your own department end to end — blood bank traceability, toxicology chain of custody, histopathology and cytology cases, microbiology culture and sensitivity</li>
+        <li>Check the seed catalogue against your real test menu: what is missing, what is wrong</li>
+      </ul>
+    </div>
+  </section>
+
+  <section>
+    <h2><span class="n">Step 4 —</span> Report feedback on GitHub</h2>
+    <p>Feedback lives in GitHub Issues, in the open, where other labs can see and add to it. Pick
+    the template that fits:</p>
+    <p>
+      <a class="btn btn-gold" href="https://github.com/SimoesCTT/galen-lis/issues/new?template=beta-feedback.yml">Beta feedback</a>
+      <a class="btn btn-teal" href="https://github.com/SimoesCTT/galen-lis/issues/new?template=bug-report.yml">Report a bug</a>
+      <a class="btn btn-teal" href="https://github.com/SimoesCTT/galen-lis/issues/new?template=analyzer-model.yml">Request an analyzer model</a>
+    </p>
+    <h3>What we need in every report</h3>
+    <ul>
+      <li><strong>Your lab type</strong> — independent, hospital, regional, collection network, courier operator</li>
+      <li><strong>Your country</strong> — Australia, Singapore, United States, or which European country</li>
+      <li><strong>Your analyzers</strong> — make, model and protocol (ASTM, HL7, file-drop) for anything interface-related</li>
+      <li><strong>Galen version and operating system</strong> — from the release you downloaded</li>
+      <li><strong>What you did, what happened, what you expected</strong> — and what broke, in plain words</li>
+    </ul>
+    <p>Never paste real patient data, real results or screenshots containing patient identifiers
+    into an issue. Synthetic demo data only.</p>
+  </section>
+
+  <section>
+    <h2><span class="n">Step 5 —</span> Shape what Galen becomes</h2>
+    <p>Galen is improved daily, and beta reports set the order of work: the analyzer dialect your
+    lab runs, the department workflow that does not match reality, the report your assessors ask
+    for. Watch the releases, re-test the fix in the next version, and say plainly whether it now
+    works the way your lab works.</p>
+    <p>The end goal is simple: a complete pathology laboratory system that any lab can run for
+    free, forever — no licence fees, no per-analyzer fees, no cloud landlord. Beta testers are
+    how it gets there.</p>
+    <p style="margin:24px 0 8px">
+      <a class="btn btn-gold" href="https://github.com/SimoesCTT/galen-lis/releases">Download Galen and start</a>
+      <a class="btn btn-teal" href="index.html">Back to the Galen home page</a>
+    </p>
+  </section>
+</div>
+
+<footer>
+  <div class="wrap">
+    <p><strong style="letter-spacing:.3em;color:#f4f1ea">GALEN</strong> — completely free pathology laboratory system</p>
+    <p style="margin-top:8px">© Americo Simoes (OLYSSIPO) ·
+    <a href="index.html">Home</a> ·
+    <a href="https://github.com/SimoesCTT/galen-lis">GitHub</a> ·
+    <a href="https://github.com/SimoesCTT/galen-lis/releases">Releases</a> ·
+    <a href="https://github.com/SimoesCTT/galen-lis/issues">Issues</a></p>
+  </div>
+</footer>
+</body>
+</html>
