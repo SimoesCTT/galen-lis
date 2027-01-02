@@ -388,10 +388,12 @@ fn enc(s: &str) -> String {
 }
 
 fn redirect_msg(to: &str, msg: &str) -> Response {
-    Response::redirect(&format!("{to}?msg={}", enc(msg)))
+    let sep = if to.contains('?') { "&" } else { "?" };
+    Response::redirect(&format!("{to}{sep}msg={}", enc(msg)))
 }
 fn redirect_err(to: &str, msg: &str) -> Response {
-    Response::redirect(&format!("{to}?err={}", enc(msg)))
+    let sep = if to.contains('?') { "&" } else { "?" };
+    Response::redirect(&format!("{to}{sep}err={}", enc(msg)))
 }
 
 // ------------------------------------------------------------ routing
@@ -500,6 +502,12 @@ fn route(app: &Shared, req: &Request) -> Response {
                     money(unpaid, currency),
                     {
                         let mut alerts = String::new();
+                        for lock in st.active_qc_lockouts() {
+                            alerts.push_str(&format!("<div class=\"err\"><strong>QC lockout: {} {} rejected ({})</strong> — {} results cannot be validated or reported until acceptable QC at level {}. See <a href=\"/qc\">QC</a>.</div>",
+                                report::esc(&lock.test_code), report::esc(&lock.level),
+                                report::esc(&lock.rule_flags.join(", ")),
+                                report::esc(&lock.test_code), report::esc(&lock.level)));
+                        }
                         let pending_calls = st.full.critical_calls.iter().filter(|c| c.status == "Pending").count();
                         if pending_calls > 0 {
                             alerts.push_str(&format!("<div class=\"err\"><strong>{pending_calls} critical result(s) awaiting call to doctor</strong> — see <a href=\"/critical\">critical call log</a>.</div>"));
@@ -1055,10 +1063,24 @@ fn route(app: &Shared, req: &Request) -> Response {
                     report::esc(&q.analyzer)
                 ));
             }
+            let lockouts = st.active_qc_lockouts();
+            let lockout_card = if lockouts.is_empty() {
+                "<div class=\"card\"><h2>QC lockouts</h2><p>No active QC lockouts. Every test's latest QC at each level is acceptable.</p></div>".to_string()
+            } else {
+                let items: String = lockouts.iter().map(|l| format!(
+                    "<li><strong>{} {}</strong> rejected ({}) on {}{} — {} patient results cannot be validated, reported or amended until acceptable QC is recorded at level {} after corrective action.</li>",
+                    report::esc(&l.test_code), report::esc(&l.level),
+                    report::esc(&l.rule_flags.join(", ")), fmt_datetime(l.received),
+                    if l.analyzer.is_empty() { String::new() } else { format!(" on {}", report::esc(&l.analyzer)) },
+                    report::esc(&l.test_code), report::esc(&l.level))).collect();
+                format!("<div class=\"card\"><h2>Active QC lockouts ({})</h2><ul>{items}</ul></div>", lockouts.len())
+            };
             Response::html(page(st, &user, "QC", &format!(
-                "{}<div class=\"card\"><h2>Record QC control</h2>\
+                "{}{lockout_card}<div class=\"card\"><h2>Record QC control</h2>\
                  <p><small>Westgard-style flags: 1-2s warning, 1-3s / 2-2s / R-4s reject. \
-                 A rejected QC run must be resolved before patient results are validated.</small></p>\
+                 A rejection locks that test: its patient results cannot be validated, reported or amended \
+                 until acceptable QC is recorded at the same control level after corrective action. \
+                 Acceptable QC at a different level does not clear the lockout.</small></p>\
                  <form method=\"post\" action=\"/qc\"><select name=\"code\">{test_opts}</select>\
                  <input name=\"level\" placeholder=\"Level (L1/L2)\" value=\"L1\">\
                  <input name=\"value\" placeholder=\"Value\" required>\
@@ -1084,9 +1106,20 @@ fn route(app: &Shared, req: &Request) -> Response {
                 parse("sd"),
                 &get("analyzer"),
             ) {
-                Ok(_) => {
+                Ok(id) => {
                     save_state(st, &db_path);
-                    redirect_msg("/qc", "QC recorded.")
+                    let q = st.qc.iter().find(|q| q.id == id).cloned();
+                    match q {
+                        Some(q) if q.rule_flags.iter().any(|f| f.contains("REJECT")) => {
+                            redirect_err("/qc", &format!(
+                                "QC REJECTED for {} {} ({}). {} patient results are now locked against validation, reporting and amendment until acceptable QC at level {}.",
+                                q.test_code, q.level, q.rule_flags.join(", "), q.test_code, q.level))
+                        }
+                        Some(q) => redirect_msg("/qc", &format!(
+                            "QC recorded for {} {} — acceptable, no lockout for that level.",
+                            q.test_code, q.level)),
+                        None => redirect_msg("/qc", "QC recorded."),
+                    }
                 }
                 Err(e) => redirect_err("/qc", &e),
             }

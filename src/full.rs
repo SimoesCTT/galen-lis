@@ -682,6 +682,11 @@ impl State {
         if !matches!(old.status, ResultStatus::Validated | ResultStatus::Reported) {
             return Err("only validated/reported results can be amended".into());
         }
+        // An amendment enters as a validated result, so an unresolved QC
+        // rejection for the test locks it exactly as it locks validation.
+        if let Some(lock) = self.qc_lockout_for(&old.test_code) {
+            return Err(State::qc_lockout_message(&lock, "amended"));
+        }
         for r in self.results.iter_mut().filter(|r| r.id == result_id) {
             r.status = ResultStatus::Amended;
         }

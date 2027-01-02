@@ -81,8 +81,12 @@ cannot pay enterprise middleware prices:
 - **Reporting to patients and doctors**: printable reports (Print → PDF),
   email through the lab's own SMTP relay, HL7 ORU and **FHIR R4**
   DiagnosticReport export
-- **QC** with Westgard-style flags (1-2s, 1-3s, 2-2s, R-4s), **reagent
-  lots** with expiry/low-stock alerts, **calibration records**
+- **QC lockout** — Westgard-style flags (1-2s warning, 1-3s / 2-2s / R-4s
+  reject); a rejection locks that test so its patient results cannot be
+  validated, reported or amended until acceptable QC is recorded at the
+  same control level after corrective action (acceptable QC at a different
+  level does not clear it), with active lockouts on the dashboard and QC
+  page; **reagent lots** with expiry/low-stock alerts, **calibration records**
 - **Critical-result call log** — every HH/LL result enters automatically;
   who was called and who acknowledged is recorded
 - **Amended results** — original kept and marked superseded, corrected
@@ -151,7 +155,7 @@ instruments' analyzer dialect codes, run the simulator, then validate with
 its own QC material and parallel testing before reporting patient results.
 No driver can be claimed validated against a physical analyzer until it has
 been tested on that analyzer — Galen's parser, mapping and hold rules are
-tested (43 tests), and the simulator proves the chain, but commissioning on
+tested (45 tests), and the simulator proves the chain, but commissioning on
 the real instrument is the lab's validation step.
 
 ## Markets

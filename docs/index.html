@@ -141,7 +141,7 @@ code{background:#ece5d0;padding:2px 7px;border-radius:4px;font-size:.92em}
       </div>
       <div class="card">
         <h3>QC, reagents, audit</h3>
-        <p>Quality control with Westgard-style flags, reagent lots with expiry and low-stock alerts,
+        <p>Quality control with Westgard-style flags and a rejection lockout — a rejected QC level blocks validation, reporting and amendment for that test until acceptable QC at the same level clears it — plus reagent lots with expiry and low-stock alerts,
         calibration records, cumulative patient history, and a hash-chained, tamper-evident audit
         log of every action. Role permissions for admin, supervisor, scientist, reception,
         collector and courier, enforced per action.</p>
@@ -222,7 +222,7 @@ code{background:#ece5d0;padding:2px 7px;border-radius:4px;font-size:.92em}
     cannot do yet.</p>
     <ul class="limits">
       <li><strong>No physical analyzer has been connected yet.</strong> The ASTM/HL7 parsers, code
-      mapping and hold rules are tested (43 tests) and the simulator proves the chain, but no
+      mapping and hold rules are tested (45 tests) and the simulator proves the chain, but no
       driver is validated against a real instrument until a lab commissions it on that analyzer.
       That commissioning is exactly what beta testing is for.</li>
       <li><strong>Seed data needs lab validation.</strong> The 178 seed tests ship with
@@ -236,7 +236,7 @@ code{background:#ece5d0;padding:2px 7px;border-radius:4px;font-size:.92em}
       the beta.</li>
     </ul>
     <p style="margin-top:22px">
-      <a class="btn btn-gold" href="https://github.com/SimoesCTT/galen-lis/releases">Download Galen v3.0.0</a>
+      <a class="btn btn-gold" href="https://github.com/SimoesCTT/galen-lis/releases">Download Galen v3.1.0</a>
       <a class="btn btn-ghost" style="border-color:var(--teal);color:var(--teal)" href="beta.html">Beta testing path</a>
     </p>
   </div>

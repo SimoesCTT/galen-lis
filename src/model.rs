@@ -360,6 +360,18 @@ pub struct QcResult {
     pub received: i64,
 }
 
+/// An unresolved QC rejection that locks patient-result validation,
+/// reporting and amendment for one test until acceptable QC is recorded
+/// at the same control level.
+#[derive(Clone, Debug)]
+pub struct QcLockout {
+    pub test_code: String,
+    pub level: String,
+    pub rule_flags: Vec<String>,
+    pub analyzer: String,
+    pub received: i64,
+}
+
 #[derive(Clone, Debug)]
 pub struct User {
     pub name: String,
@@ -934,6 +946,15 @@ impl State {
                 "you are not assigned to the {dept} department and cannot validate its results"
             ));
         }
+        let test_code = self
+            .results
+            .iter()
+            .find(|r| r.id == result_id)
+            .map(|r| r.test_code.clone())
+            .ok_or("unknown result")?;
+        if let Some(lock) = self.qc_lockout_for(&test_code) {
+            return Err(Self::qc_lockout_message(&lock, "validated"));
+        }
         let r = self
             .results
             .iter_mut()
@@ -1008,6 +1029,15 @@ impl State {
     }
 
     pub fn mark_reported(&mut self, actor: &str, order_id: i64) -> Result<(), String> {
+        // A QC rejection recorded after validation still stops the report
+        // leaving the lab until acceptable QC clears the lockout.
+        if let Some(order) = self.order(order_id).cloned() {
+            for code in &order.test_codes {
+                if let Some(lock) = self.qc_lockout_for(code) {
+                    return Err(Self::qc_lockout_message(&lock, "reported"));
+                }
+            }
+        }
         let missing = self.reportable_missing(order_id);
         if !missing.is_empty() {
             return Err(format!(
@@ -1138,7 +1168,11 @@ impl State {
             if z.abs() > 2.0 && pz.abs() > 2.0 && z.signum() == pz.signum() {
                 flags.push("2-2s REJECT".into());
             }
-            if (z - pz).abs() > 4.0 {
+            // R-4s is a within-run range rule: one control beyond +2s and
+            // the other beyond -2s. A large swing back toward the mean on
+            // a repeat control after corrective action is recovery, not a
+            // fresh rejection, so it must not trap the QC lockout shut.
+            if z.abs() > 2.0 && pz.abs() > 2.0 && z.signum() != pz.signum() {
                 flags.push("R-4s REJECT".into());
             }
         }
@@ -1163,6 +1197,49 @@ impl State {
         Ok(id)
     }
 
+    /// Active QC lockouts: for each test and control level, the most
+    /// recent QC result decides. If it carries a REJECT rule, patient
+    /// results for that test cannot be validated, reported or amended
+    /// until acceptable QC (no REJECT rule; a 1-2s warning does not lock)
+    /// is recorded at the same level. Acceptable QC at a different level
+    /// does not clear another level's rejection.
+    pub fn active_qc_lockouts(&self) -> Vec<QcLockout> {
+        let mut latest: BTreeMap<(String, String), &QcResult> = BTreeMap::new();
+        for q in &self.qc {
+            latest.insert((q.test_code.clone(), q.level.clone()), q);
+        }
+        latest
+            .values()
+            .filter(|q| q.rule_flags.iter().any(|f| f.contains("REJECT")))
+            .map(|q| QcLockout {
+                test_code: q.test_code.clone(),
+                level: q.level.clone(),
+                rule_flags: q.rule_flags.clone(),
+                analyzer: q.analyzer.clone(),
+                received: q.received,
+            })
+            .collect()
+    }
+
+    pub fn qc_lockout_for(&self, test_code: &str) -> Option<QcLockout> {
+        self.active_qc_lockouts()
+            .into_iter()
+            .find(|l| l.test_code == test_code)
+    }
+
+    pub fn qc_lockout_message(lock: &QcLockout, action: &str) -> String {
+        format!(
+            "QC lockout: {} {} QC was rejected ({}) on {} — patient results for {} cannot be {} until acceptable QC is recorded at level {} after corrective action.",
+            lock.test_code,
+            lock.level,
+            lock.rule_flags.join(", "),
+            fmt_datetime(lock.received),
+            lock.test_code,
+            action,
+            lock.level
+        )
+    }
+
     pub fn check_login(&self, name: &str, password: &str) -> Option<User> {
         self.users
             .iter()
@@ -1175,7 +1252,7 @@ impl State {
     pub fn to_json(&self) -> Json {
         let c = &self.config;
         Json::obj(vec![
-            ("galen_version", Json::s("3.0.0")),
+            ("galen_version", Json::s("3.1.0")),
             ("full", self.full.to_json()),
             (
                 "config",
@@ -1997,6 +2074,52 @@ mod tests {
         let id = st.record_qc("sci", "GLU", "L1", 5.7, 5.0, 0.2, "cobas").unwrap();
         let q = st.qc.iter().find(|q| q.id == id).unwrap();
         assert!(q.rule_flags.iter().any(|f| f.contains("1-3s")));
+    }
+
+    #[test]
+    fn qc_rejection_locks_validation_until_same_level_passes() {
+        let (mut st, p, d) = demo_state();
+        let oid = st.add_order("admin", p, d, vec!["GLU".into(), "K".into()], "Routine", "").unwrap();
+        let acc = st.order(oid).unwrap().accession.clone();
+        let glu = st.record_result("an", &acc, "GLU", "5.1", "mmol/L", "sim", "SIMULATOR", "raw").unwrap();
+        let k = st.record_result("an", &acc, "K", "4.2", "mmol/L", "sim", "SIMULATOR", "raw").unwrap();
+        // Glucose L1 QC rejects (z = +3.5): GLU validation locks, K does not.
+        st.record_qc("sci", "GLU", "L1", 5.7, 5.0, 0.2, "cobas").unwrap();
+        assert_eq!(st.active_qc_lockouts().len(), 1);
+        let err = st.validate_result("sci", "scientist", glu).unwrap_err();
+        assert!(err.contains("QC lockout") && err.contains("GLU"), "{err}");
+        st.validate_result("sci", "scientist", k).unwrap();
+        // Acceptable QC at a different level does not clear L1's rejection.
+        st.record_qc("sci", "GLU", "L2", 5.0, 5.0, 0.2, "cobas").unwrap();
+        assert!(st.qc_lockout_for("GLU").is_some());
+        assert!(st.validate_result("sci", "scientist", glu).is_err());
+        // Acceptable repeat QC at the same level clears the lockout; the
+        // swing back to the mean is recovery, not an R-4s rejection.
+        st.record_qc("sci", "GLU", "L1", 5.0, 5.0, 0.2, "cobas").unwrap();
+        assert!(st.active_qc_lockouts().is_empty());
+        st.validate_result("sci", "scientist", glu).unwrap();
+    }
+
+    #[test]
+    fn qc_rejection_after_validation_blocks_reporting_and_amendment() {
+        let (mut st, p, d) = demo_state();
+        let oid = st.add_order("admin", p, d, vec!["GLU".into()], "Routine", "").unwrap();
+        let acc = st.order(oid).unwrap().accession.clone();
+        let rid = st.record_result("an", &acc, "GLU", "5.1", "mmol/L", "sim", "SIMULATOR", "raw").unwrap();
+        st.validate_result("sci", "scientist", rid).unwrap();
+        // QC rejects after validation: the report must not leave the lab,
+        // and an amendment (which enters validated) is locked too.
+        st.record_qc("sci", "GLU", "L1", 5.7, 5.0, 0.2, "cobas").unwrap();
+        let err = st.mark_reported("admin", oid).unwrap_err();
+        assert!(err.contains("QC lockout"), "{err}");
+        assert!(st.amend_result("sci", "scientist", rid, "5.2", "transcription").is_err());
+        // Acceptable repeat QC at the same level clears the lockout.
+        st.record_qc("sci", "GLU", "L1", 5.1, 5.0, 0.2, "cobas").unwrap();
+        assert!(st.active_qc_lockouts().is_empty());
+        // A lone 1-2s warning is not a rejection and never locks.
+        st.record_qc("sci", "K", "L1", 5.5, 5.0, 0.2, "cobas").unwrap();
+        assert!(st.qc_lockout_for("K").is_none());
+        st.mark_reported("admin", oid).unwrap();
     }
 
     #[test]

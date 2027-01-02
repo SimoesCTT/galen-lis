@@ -62,7 +62,10 @@ the laboratory validates it in its own environment.
 
 ## 7. Ongoing
 - [ ] Audit hash chain checked (`galen check`) on a schedule
-- [ ] QC rules reviewed; rejected QC blocks validation until resolved
+- [ ] QC rules reviewed; a rejected QC level is demonstrated to block
+      validation, reporting and amendment for that test until acceptable
+      QC at the same level is recorded after corrective action, and
+      acceptable QC at a different level is shown not to clear it
 - [ ] Backups tested by restore
 
 Sign-off: Laboratory director ______________ Date __________
