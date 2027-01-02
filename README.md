@@ -1,3 +1,5 @@
+<p align="center"><img src="branding/galen-banner.png" alt="Galen — completely free pathology laboratory system" width="100%"></p>
+
 # Galen — free pathology laboratory system
 
 **Completely free. One Rust binary. No cloud, no licence fees, no per-analyzer fees.**
